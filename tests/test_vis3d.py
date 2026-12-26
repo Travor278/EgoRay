@@ -70,6 +70,12 @@ def test_unproject_and_animation():
                                gif, width=640, height=320, frames=12, fps=12, ss=1.0, still_path=still)
         assert gif.exists() and gif.stat().st_size > 1000
         assert still.exists() and Image.open(still).size == (640, 320)
+        assert Image.open(still).mode == "RGBA" and np.asarray(Image.open(still))[..., 3].min() == 0
+        svg = Path(td) / "demo.svg"
+        vis3d.render_animation(sc, exo, ego, q, regs, scores, np.array([110.0, 66.0]), np.array([45.0, 64.0]),
+                               svg, width=640, height=320, frames=12, fps=12, ss=1.0)
+        text = svg.read_text()
+        assert text.startswith("<svg") and text.endswith("</svg>") and "@keyframes" in text and "data:image/webp;base64," in text
         try:
             import trimesh
         except ImportError:

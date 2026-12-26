@@ -1,3 +1,7 @@
+import base64
+import functools
+import io
+import itertools
 import math
 from pathlib import Path
 
@@ -7,15 +11,15 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .geometry import centre, unit
 
-COL_BG = (14, 17, 23)
-COL_CARD = (22, 27, 34)
-COL_BORDER = (46, 55, 70)
-COL_TEXT = (235, 240, 248)
-COL_MUTED = (148, 163, 184)
-COL_EXO = (56, 189, 248)
-COL_EGO = (251, 191, 36)
-COL_WEARER = (52, 211, 153)
-COL_OTHER = (248, 113, 113)
+COL_EXO = (47, 125, 225)
+COL_EGO = (224, 136, 16)
+COL_WEARER = (22, 163, 107)
+COL_OTHER = (222, 84, 76)
+COL_TEXT = (110, 119, 129)
+FADE = (0.08, 0.13)
+CUES = dict(Exo=(0.13, 0.17), exo_pts=(0.14, 0.30), ctx_pts=(0.26, 0.38), Ego=(0.30, 0.36), ray=(0.39, 0.54), mark=(0.51, 0.56), tint=(0.57, 0.65), bars=(0.59, 0.69))
+STEPS = ("Reconstruct", "Cast the ego ray", "Read out the wearer")
+STEP_AT = (0.13, 0.39, 0.57)
 
 
 def depth_edge(depth, rtol=0.03):
@@ -132,6 +136,7 @@ def unproject_scene(x, meta, hw, geo, regs_c, cands, wearer, conf_thres=20.0, ed
     wearer_pt = cand_pts.get(int(wearer), c_ego.copy())
     return dict(pts=pts, rgb=rgb, cand=cid, view=vid, c_ego=c_ego.astype(np.float64), R_ego=R_ego.astype(np.float64),
                 K_exo=intr[0].astype(np.float64), K_ego=intr[1].astype(np.float64), canvas=(H, W),
+                boxes=[_valid_box(meta[v], hw[v], H, W, 0) for v in (0, 1)],
                 wearer=int(wearer), wearer_pt=wearer_pt, cand_pts=cand_pts, cands=[int(c) for c in cands])
 
 
@@ -142,7 +147,7 @@ def colorize_points(rgb, cand, wearer, strength=1.0):
     is_w = cand == int(wearer)
     is_o = (cand >= 0) & ~is_w
     aw = 0.52 * float(strength)
-    ao = 0.40 * float(strength)
+    ao = 0.30 * float(strength)
     if np.any(is_w):
         out[is_w] = (1.0 - aw) * out[is_w] + aw * np.array(COL_WEARER, np.float32)
     if np.any(is_o):
@@ -150,18 +155,19 @@ def colorize_points(rgb, cand, wearer, strength=1.0):
     return out.clip(0, 255).astype(np.uint8)
 
 
-def _frustum_points(origin, R, K, hw, depth):
-    H, W = hw
+def _frustum_points(origin, R, K, box, depth):
+    x0, y0, x1, y1 = box
     fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
     corners_c = np.array([
-        [(0 - cx) / fx * depth, (0 - cy) / fy * depth, depth],
-        [(W - cx) / fx * depth, (0 - cy) / fy * depth, depth],
-        [(W - cx) / fx * depth, (H - cy) / fy * depth, depth],
-        [(0 - cx) / fx * depth, (H - cy) / fy * depth, depth],
+        [(x0 - cx) / fx * depth, (y0 - cy) / fy * depth, depth],
+        [(x1 - cx) / fx * depth, (y0 - cy) / fy * depth, depth],
+        [(x1 - cx) / fx * depth, (y1 - cy) / fy * depth, depth],
+        [(x0 - cx) / fx * depth, (y1 - cy) / fy * depth, depth],
     ], np.float64)
     corners_w = corners_c @ R.T + origin[None, :]
-    up_tip = np.array([0.0, -0.58 * depth * (H / max(fy, 1.0)), depth], np.float64) @ R.T + origin
-    return origin.astype(np.float64), corners_w, up_tip
+    top = (y0 - cy) / fy * depth
+    up_tip = np.array([(0.5 * (x0 + x1) - cx) / fx * depth, top - 0.16 * (y1 - y0) / fy * depth, depth], np.float64) @ R.T + origin
+    return np.asarray(origin, np.float64), corners_w, up_tip
 
 
 def _tube_mesh(a, b, radius, rgba, sections=8):
@@ -206,11 +212,11 @@ def build_glb(scene_data, out_path=None, highlight=True, show_cameras=True, show
     cam_d = float(np.clip(0.085 * span, 0.12, 0.55))
     rad = cam_d * 0.045
     if show_cameras:
-        for name, orig, R, K, col in (
-            ("exo_cam", np.zeros(3), np.eye(3), scene_data["K_exo"], (*COL_EXO, 255)),
-            ("ego_cam", c_ego, scene_data["R_ego"], scene_data["K_ego"], (*COL_EGO, 255)),
+        for name, orig, R, K, box, col in (
+            ("exo_cam", np.zeros(3), np.eye(3), scene_data["K_exo"], scene_data["boxes"][0], (*COL_EXO, 255)),
+            ("ego_cam", c_ego, scene_data["R_ego"], scene_data["K_ego"], scene_data["boxes"][1], (*COL_EGO, 255)),
         ):
-            o, cs, tip = _frustum_points(orig, R, K, scene_data["canvas"], cam_d)
+            o, cs, tip = _frustum_points(orig, R, K, box, cam_d)
             segs = [(o, cs[k]) for k in range(4)] + [(cs[k], cs[(k + 1) % 4]) for k in range(4)] + [(0.5 * (cs[0] + cs[1]), tip)]
             parts = [m for a, b in segs if (m := _tube_mesh(a, b, rad, col)) is not None]
             sp = trimesh.creation.icosphere(subdivisions=2, radius=rad * 2.2)
@@ -255,6 +261,10 @@ def _ease(x):
     return x * x * (3.0 - 2.0 * x)
 
 
+def _ramp(u, a, b):
+    return _ease((u - a) / (b - a))
+
+
 def _look_at(eye, target, up=(0.0, -1.0, 0.0)):
     f = unit(np.asarray(target, np.float64) - np.asarray(eye, np.float64))
     u0 = np.asarray(up, np.float64)
@@ -268,403 +278,744 @@ def _look_at(eye, target, up=(0.0, -1.0, 0.0)):
     return R, t
 
 
-def _project_pts(pts, R, t, fx, fy, cx, cy):
-    pc = pts @ R.T + t[None, :]
-    z = pc[:, 2]
-    ok = z > 0.05
-    u = np.where(ok, pc[:, 0] / np.where(ok, z, 1.0) * fx + cx, -1e6)
-    v = np.where(ok, pc[:, 1] / np.where(ok, z, 1.0) * fy + cy, -1e6)
-    return u, v, z, ok
-
-
-def _draw_line_3d(buf, zbuf, a, b, R, t, fx, fy, cx, cy, col, thickness=2, alpha=1.0, xray=False):
-    pa = R @ a + t
-    pb = R @ b + t
-    near = 0.08
-    if pa[2] <= near and pb[2] <= near:
-        return
-    if pa[2] <= near:
-        s = (near - pa[2]) / max(pb[2] - pa[2], 1e-9)
-        pa = pa + s * (pb - pa)
-    elif pb[2] <= near:
-        s = (near - pb[2]) / max(pa[2] - pb[2], 1e-9)
-        pb = pb + s * (pa - pb)
-    ua, va = pa[0] / pa[2] * fx + cx, pa[1] / pa[2] * fy + cy
-    ub, vb = pb[0] / pb[2] * fx + cx, pb[1] / pb[2] * fy + cy
-    H, W = zbuf.shape
-    dist_px = max(abs(ub - ua), abs(vb - va))
-    n = max(2, int(min(dist_px * 1.4, 2400)))
-    ts = np.linspace(0.0, 1.0, n, dtype=np.float32)
-    us = np.rint(ua + (ub - ua) * ts).astype(np.int32)
-    vs = np.rint(va + (vb - va) * ts).astype(np.int32)
-    inv_z = (1.0 / pa[2]) * (1.0 - ts) + (1.0 / pb[2]) * ts
-    zs = 1.0 / np.maximum(inv_z, 1e-6)
-    ok = (us >= 0) & (us < W) & (vs >= 0) & (vs < H)
-    us, vs, zs = us[ok], vs[ok], zs[ok]
-    if not len(us):
-        return
-    r = max(0, int(thickness) // 2)
-    col_f = np.asarray(col, np.float32)
-    for dy in range(-r, r + 1):
-        for dx in range(-r, r + 1):
-            if dx * dx + dy * dy > (r + 0.35) ** 2 and r > 0:
-                continue
-            uu = np.clip(us + dx, 0, W - 1)
-            vv = np.clip(vs + dy, 0, H - 1)
-            vis = np.ones(len(uu), bool) if xray else (zs <= zbuf[vv, uu] + 0.04)
-            if not np.any(vis):
-                continue
-            uu, vv = uu[vis], vv[vis]
-            if alpha >= 0.99:
-                buf[vv, uu] = col_f.astype(np.uint8)
-            else:
-                buf[vv, uu] = ((1.0 - alpha) * buf[vv, uu].astype(np.float32) + alpha * col_f).clip(0, 255).astype(np.uint8)
-
-
-def _draw_dot_3d(buf, zbuf, pt, R, t, fx, fy, cx, cy, col, radius=6, ring=False, xray=True):
-    p = R @ pt + t
-    if p[2] <= 0.08:
-        return None
-    u, v = int(round(p[0] / p[2] * fx + cx)), int(round(p[1] / p[2] * fy + cy))
-    H, W = zbuf.shape
-    if u < -radius or u >= W + radius or v < -radius or v >= H + radius:
-        return None
-    if not xray and 0 <= u < W and 0 <= v < H and p[2] > zbuf[v, u] + 0.08:
-        return None
-    if ring:
-        cv2.circle(buf, (u, v), radius, col, max(2, radius // 4), cv2.LINE_AA)
-    else:
-        cv2.circle(buf, (u, v), radius, col, -1, cv2.LINE_AA)
-        cv2.circle(buf, (u, v), radius, (255, 255, 255), max(1, radius // 5), cv2.LINE_AA)
-    return (u, v)
-
-
-def _draw_frustum_3d(buf, zbuf, orig, Rf, K, hw, depth, R, t, fx, fy, cx, cy, col, alpha=1.0, thickness=2):
-    o, cs, tip = _frustum_points(orig, Rf, K, hw, depth)
-    for k in range(4):
-        _draw_line_3d(buf, zbuf, o, cs[k], R, t, fx, fy, cx, cy, col, thickness=thickness, alpha=alpha, xray=True)
-        _draw_line_3d(buf, zbuf, cs[k], cs[(k + 1) % 4], R, t, fx, fy, cx, cy, col, thickness=thickness, alpha=alpha, xray=True)
-    _draw_line_3d(buf, zbuf, 0.5 * (cs[0] + cs[1]), tip, R, t, fx, fy, cx, cy, col, thickness=max(1, thickness - 1), alpha=alpha, xray=True)
-    return _draw_dot_3d(buf, zbuf, o, R, t, fx, fy, cx, cy, col, radius=max(4, thickness * 2 + 1), xray=True)
+def _orbit(rig, rad, u):
+    w = 2.0 * math.pi * u
+    az = math.radians(8.0 * math.sin(w))
+    el = float(np.clip(rig["el0"] + math.radians(14.0 + 3.0 * math.cos(w)), math.radians(-12.0), math.radians(66.0)))
+    eye = rig["focus"] + rad * (math.cos(el) * (math.cos(az) * rig["e1"] + math.sin(az) * rig["e2"]) + math.sin(el) * rig["up"])
+    return _look_at(eye, rig["focus"], rig["up"])
 
 
 def _font(size, bold=False):
-    paths = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    ]
-    for p in paths:
-        if Path(p).exists():
-            return ImageFont.truetype(p, size)
-    return ImageFont.load_default()
+    names = (("Inter-SemiBold.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "arialbd.ttf", "Arial Bold.ttf") if bold
+             else ("Inter-Medium.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf", "arial.ttf", "Arial.ttf"))
+    for name in names:
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size)
 
 
-def _fit_image(im, box_w, box_h):
+def _over(im, mask, col, x=0, y=0, alpha=1.0):
+    h, w = mask.shape[:2]
+    x0, y0 = max(x, 0), max(y, 0)
+    x1, y1 = min(x + w, im.shape[1]), min(y + h, im.shape[0])
+    if x1 <= x0 or y1 <= y0 or alpha <= 0:
+        return
+    m = mask[y0 - y:y1 - y, x0 - x:x1 - x].astype(np.float32) * (alpha / 255.0)
+    c = np.asarray(col, np.float32) / 255.0
+    if c.ndim == 3:
+        c = c[y0 - y:y1 - y, x0 - x:x1 - x]
+    reg = im[y0:y1, x0:x1]
+    reg *= 1.0 - m[..., None]
+    reg[..., :3] += m[..., None] * c
+    reg[..., 3] += m
+
+
+def _paint(im, mask, col, alpha=1.0):
+    x, y, w, h = cv2.boundingRect(mask)
+    if w and h:
+        _over(im, mask[y:y + h, x:x + w], col, x, y, alpha)
+
+
+def _rrect(w, h, r):
+    im = Image.new("L", (w * 4, h * 4), 0)
+    ImageDraw.Draw(im).rounded_rectangle((0, 0, w * 4 - 1, h * 4 - 1), radius=r * 4, fill=255)
+    return np.asarray(im.resize((w, h), Image.Resampling.BOX))
+
+
+def _disc(im, x, y, r, col, alpha=1.0, width=0):
+    k = int(math.ceil(r + width)) + 3
+    m = np.zeros((2 * k + 1, 2 * k + 1), np.uint8)
+    xi, yi = int(math.floor(x)), int(math.floor(y))
+    c = (int(round((k + x - xi) * 16)), int(round((k + y - yi) * 16)))
+    cv2.circle(m, c, int(round(r * 16)), 255, width if width > 0 else -1, cv2.LINE_AA, 4)
+    _over(im, m, col, xi - k, yi - k, alpha)
+
+
+def _text(im, x, y, txt, font, col, alpha=1.0, anchor="lm"):
+    l, t, r, b = font.getbbox(txt, anchor=anchor)
+    m = Image.new("L", (r - l + 2, b - t + 2), 0)
+    ImageDraw.Draw(m).text((1 - l, 1 - t), txt, fill=255, font=font, anchor=anchor)
+    _over(im, np.asarray(m), col, int(round(x)) + l - 1, int(round(y)) + t - 1, alpha)
+
+
+def _chip_size(txt, font):
+    return int(math.ceil(font.getlength(txt))) + 2 * int(round(font.size * 0.62)), int(round(font.size * 1.72))
+
+
+def _chip(im, x, y, txt, font, col, alpha=1.0):
+    w, h = _chip_size(txt, font)
+    _over(im, _rrect(w, h, h // 2), col, x, y, alpha)
+    _text(im, x + w / 2, y + h / 2, txt, font, (255, 255, 255), alpha, "mm")
+    return w, h
+
+
+def _inner(im):
     h, w = im.shape[:2]
-    s = min(box_w / max(w, 1), box_h / max(h, 1))
+    dark = (im.max(axis=2) < 24).astype(np.uint8)
+    corners = ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1))
+    out = np.full((h, w), 255, np.uint8)
+    if not all(dark[y, x] for x, y in corners):
+        return out
+    seen = np.zeros((h + 2, w + 2), np.uint8)
+    for x, y in corners:
+        if dark[y, x] == 1:
+            cv2.floodFill(dark, seen, (x, y), 2)
+    if (dark == 2).mean() < 0.06:
+        return out
+    ys, xs = np.nonzero(cv2.morphologyEx((dark != 2).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)))
+    pts = np.stack([xs, ys], 1).astype(np.int32)
+    out[:] = 0
+    (cx, cy), r = cv2.minEnclosingCircle(pts)
+    fit = min(cx, cy, w - 1 - cx, h - 1 - cy)
+    cv2.circle(out, _fixed((cx, cy)), int(round((fit if fit > 0.85 * r else r - 1.5) * 16)), 255, -1, cv2.LINE_AA, 4)
+    if (dark[out > 127] == 2).mean() > 0.03:
+        out[:] = 0
+        cv2.fillConvexPoly(out, cv2.convexHull(pts), 255, cv2.LINE_AA)
+        out = cv2.erode(out, np.ones((3, 3), np.uint8))
+    return out
+
+
+def _card(im, box_w, box_h, radius):
+    h, w = im.shape[:2]
+    s = min(box_w / w, box_h / h)
     nw, nh = max(1, int(round(w * s))), max(1, int(round(h * s)))
-    res = cv2.resize(im, (nw, nh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
-    ox, oy = (box_w - nw) // 2, (box_h - nh) // 2
-    canvas = np.full((box_h, box_w, 3), (12, 15, 20), np.uint8)
-    canvas[oy:oy + nh, ox:ox + nw] = res
-    return canvas, s, ox, oy
+    rgb = cv2.resize(im, (nw, nh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
+    mask = np.minimum(_rrect(nw, nh, radius), cv2.resize(_inner(im), (nw, nh), interpolation=cv2.INTER_AREA))
+    return rgb, mask, s
 
 
-def _prepare_exo_cards(exo, ego, q, regs, wearer, uv_exo, uv_ego, card_w, img_h):
-    base_exo, s_exo, ox_exo, oy_exo = _fit_image(exo, card_w, img_h)
-    over_exo = exo.astype(np.float32).copy()
-    H, W = exo.shape[:2]
-    contours = []
-    for cid in q["cands"]:
+def _annotate(rgb, hw, regs, cands, wearer, lw):
+    H, W = hw
+    nh, nw = rgb.shape[:2]
+    out = rgb.astype(np.float32)
+    outlines, tags = [], []
+    for cid in cands:
         if cid not in regs:
             continue
-        p = regs[cid][0].astype(np.int32)
+        p = np.asarray(regs[cid][0]).astype(np.int32)
         p = p[(p[:, 0] >= 0) & (p[:, 0] < W) & (p[:, 1] >= 0) & (p[:, 1] < H)]
         if not len(p):
             continue
-        is_w = int(cid) == int(wearer)
-        col = np.array(COL_WEARER if is_w else COL_OTHER, np.float32)
-        a = 0.45 if is_w else 0.30
-        over_exo[p[:, 1], p[:, 0]] = (1.0 - a) * over_exo[p[:, 1], p[:, 0]] + a * col
         m = np.zeros((H, W), np.uint8)
         m[p[:, 1], p[:, 0]] = 255
-        cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        contours.append((cnts, COL_WEARER if is_w else COL_OTHER, 3 if is_w else 2))
-    over_u8 = over_exo.clip(0, 255).astype(np.uint8)
-    for cnts, col, lw in contours:
-        cv2.drawContours(over_u8, cnts, -1, col, lw, cv2.LINE_AA)
-    ann_exo, _, _, _ = _fit_image(over_u8, card_w, img_h)
-    ux = int(round(uv_exo[0] * s_exo + ox_exo))
-    vy = int(round(uv_exo[1] * s_exo + oy_exo))
-    if 0 <= ux < card_w and 0 <= vy < img_h:
-        cv2.circle(ann_exo, (ux, vy), 10, COL_EGO, 2, cv2.LINE_AA)
-        cv2.line(ann_exo, (ux - 14, vy), (ux + 14, vy), COL_EGO, 2, cv2.LINE_AA)
-        cv2.line(ann_exo, (ux, vy - 14), (ux, vy + 14), COL_EGO, 2, cv2.LINE_AA)
-    base_ego, s_ego, ox_ego, oy_ego = _fit_image(ego, card_w, img_h)
-    ann_ego = base_ego.copy()
-    ug = int(round(uv_ego[0] * s_ego + ox_ego))
-    vg = int(round(uv_ego[1] * s_ego + oy_ego))
-    if 0 <= ug < card_w and 0 <= vg < img_h:
-        cv2.circle(ann_ego, (ug, vg), 10, COL_EXO, 2, cv2.LINE_AA)
-        cv2.line(ann_ego, (ug - 14, vg), (ug + 14, vg), COL_EXO, 2, cv2.LINE_AA)
-        cv2.line(ann_ego, (ug, vg - 14), (ug, vg + 14), COL_EXO, 2, cv2.LINE_AA)
-    return base_exo, ann_exo, base_ego, ann_ego
+        m = cv2.resize(m, (nw, nh), interpolation=cv2.INTER_AREA)
+        is_w = int(cid) == int(wearer)
+        col = np.array(COL_WEARER if is_w else COL_OTHER, np.float32)
+        a = (0.46 if is_w else 0.20) * (m.astype(np.float32) / 255.0)[..., None]
+        out = out * (1.0 - a) + a * col
+        solid = (m > 96).astype(np.uint8)
+        outlines.append((cv2.findContours(solid, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], COL_WEARER if is_w else COL_OTHER))
+        ys, xs = np.nonzero(solid)
+        if len(xs):
+            tags.append((int(cid), float(xs.mean()), float(ys.min()), is_w))
+    out = out.clip(0, 255).astype(np.uint8)
+    for cnts, col in outlines:
+        cv2.drawContours(out, cnts, -1, col, lw, cv2.LINE_AA)
+    return out, tags
 
 
-def _render_viewport(scene, R_cam, t_cam, vp_w, vp_h, ss, mask_alpha, ego_alpha, ray_prog, exo_cam_alpha, grid_pts, cam_d):
-    rw, rh = int(round(vp_w * ss)), int(round(vp_h * ss))
-    buf = np.empty((rh, rw, 3), np.uint8)
-    grad = np.linspace(0.0, 1.0, rh, dtype=np.float32)[:, None, None]
-    top_c = np.array([15, 20, 30], np.float32)
-    bot_c = np.array([10, 13, 19], np.float32)
-    buf[:] = (top_c * (1.0 - grad) + bot_c * grad).astype(np.uint8)
-    zbuf = np.full((rh, rw), np.inf, np.float32)
-    f = 0.92 * max(rw, rh)
-    cx, cy = rw * 0.5, rh * 0.5
-    for a, b in grid_pts:
-        _draw_line_3d(buf, zbuf, a, b, R_cam, t_cam, f, f, cx, cy, (36, 46, 62), thickness=1, alpha=0.55, xray=True)
-    pts = scene["pts"]
-    vid = scene["view"]
-    cid = scene["cand"]
-    cols = colorize_points(scene["rgb"], cid, scene["wearer"], mask_alpha)
-    if ego_alpha < 0.05:
-        keep = vid == 0
-    elif ego_alpha < 0.95:
-        rng_mask = ((np.arange(len(pts)) * 2654435761) & 1023) < int(ego_alpha * 1024)
-        keep = (vid == 0) | rng_mask
-    else:
-        keep = np.ones(len(pts), bool)
-    p = pts[keep]
-    c = cols[keep]
-    if len(p):
-        u, v, z, ok = _project_pts(p, R_cam, t_cam, f, f, cx, cy)
-        inb = ok & (u >= 1) & (u < rw - 2) & (v >= 1) & (v < rh - 2)
-        u, v, z, c = u[inb], v[inb], z[inb], c[inb]
-        if len(u):
-            order = np.argsort(z)[::-1]
-            ui = np.rint(u[order]).astype(np.int32)
-            vi = np.rint(v[order]).astype(np.int32)
-            zi = z[order].astype(np.float32)
-            ci = c[order]
-            offs = ((-1, -1), (0, -1), (1, -1), (-1, 0), (0, 0), (1, 0), (-1, 1), (0, 1), (1, 1)) if ss >= 1.4 else ((0, 0), (1, 0), (0, 1), (1, 1))
-            for dx, dy in offs:
-                buf[vi + dy, ui + dx] = ci
-                zbuf[vi + dy, ui + dx] = zi
-    labels = []
-    if exo_cam_alpha > 0.02:
-        pos = _draw_frustum_3d(buf, zbuf, np.zeros(3), np.eye(3), scene["K_exo"], scene["canvas"], cam_d * exo_cam_alpha,
-                               R_cam, t_cam, f, f, cx, cy, COL_EXO, alpha=exo_cam_alpha, thickness=max(2, int(round(2 * ss))))
-        if pos is not None and exo_cam_alpha > 0.45:
-            labels.append((int(round(pos[0] / ss)), int(round(pos[1] / ss)), "Exo Cam", COL_EXO, (10, 8)))
-    if ego_alpha > 0.02:
-        pos = _draw_frustum_3d(buf, zbuf, scene["c_ego"], scene["R_ego"], scene["K_ego"], scene["canvas"], cam_d * ego_alpha,
-                               R_cam, t_cam, f, f, cx, cy, COL_EGO, alpha=ego_alpha, thickness=max(2, int(round(2 * ss))))
-        if pos is not None and ego_alpha > 0.45:
-            labels.append((int(round(pos[0] / ss)), int(round(pos[1] / ss)), "Ego Cam", COL_EGO, (10, -24)))
-    if mask_alpha > 0.08:
-        cand_pts = scene.get("cand_pts", {})
-        dot_r = max(4, int(round(5.0 * ss * min(1.0, mask_alpha * 1.4))))
-        ring_r = max(7, int(round(9.0 * ss * min(1.0, mask_alpha * 1.4))))
-        for c_id in scene.get("cands", []):
-            c_int = int(c_id)
-            if c_int == int(scene["wearer"]) or c_int not in cand_pts:
-                continue
-            pt_o = cand_pts[c_int]
-            if mask_alpha > 0.35:
-                _draw_dot_3d(buf, zbuf, pt_o, R_cam, t_cam, f, f, cx, cy, COL_OTHER, radius=ring_r, ring=True, xray=True)
-            pos_o = _draw_dot_3d(buf, zbuf, pt_o, R_cam, t_cam, f, f, cx, cy, COL_OTHER, radius=dot_r, xray=True)
-            if pos_o is not None and mask_alpha > 0.45:
-                labels.append((int(round(pos_o[0] / ss)), int(round(pos_o[1] / ss)), f"#{c_int}", COL_OTHER, (10, -8)))
-    if ray_prog > 0.01 and np.linalg.norm(scene["c_ego"]) > 1e-4:
-        c_ego = scene["c_ego"]
-        w_pt = scene["wearer_pt"]
-        rdir = unit(c_ego)
-        ray_len = max(float(np.linalg.norm(c_ego)), float(np.dot(w_pt, rdir)))
-        tip = rdir * (ray_len * ray_prog)
-        _draw_line_3d(buf, zbuf, np.zeros(3), tip, R_cam, t_cam, f, f, cx, cy, COL_EGO, thickness=max(5, int(round(5 * ss))), alpha=0.35, xray=True)
-        _draw_line_3d(buf, zbuf, np.zeros(3), tip, R_cam, t_cam, f, f, cx, cy, (255, 240, 175), thickness=max(2, int(round(2 * ss))), alpha=0.95, xray=True)
-        if ray_prog > 0.72:
-            pulse = 0.5 + 0.5 * math.sin(ray_prog * 14.0)
-            rad_ring = int(round((10 + 6 * pulse) * ss))
-            pos_w = _draw_dot_3d(buf, zbuf, w_pt, R_cam, t_cam, f, f, cx, cy, COL_WEARER, radius=rad_ring, ring=True, xray=True)
-            _draw_dot_3d(buf, zbuf, w_pt, R_cam, t_cam, f, f, cx, cy, COL_WEARER, radius=max(4, int(round(4 * ss))), xray=True)
-            if pos_w is not None:
-                labels.append((int(round(pos_w[0] / ss)), int(round(pos_w[1] / ss)), f"Wearer #{scene['wearer']}", COL_WEARER, (12, 10)))
-    if ss != 1.0:
-        out = cv2.resize(buf, (vp_w, vp_h), interpolation=cv2.INTER_AREA)
-    else:
-        out = buf
-    return out, labels
+@functools.lru_cache(maxsize=None)
+def _offsets(half):
+    r = half * 0.5
+    k = int(math.floor(r))
+    return np.array([(dx, dy) for dy in range(-k, k + 1) for dx in range(-k, k + 1) if dx * dx + dy * dy <= r * r + 0.3], np.int64)
+
+
+def _splat(u, v, z, rad, rw, rh):
+    ui = np.rint(u).astype(np.int64)
+    vi = np.rint(v).astype(np.int64)
+    half = np.clip(np.rint(rad * 2.0), 1, 9).astype(np.int64)
+    lin, zz, ids = [], [], []
+    for c in np.unique(half):
+        off = _offsets(int(c))
+        k = int(np.abs(off).max())
+        sel = np.flatnonzero((half == c) & (ui >= k) & (ui < rw - k) & (vi >= k) & (vi < rh - k))
+        if not len(sel):
+            continue
+        lin.append(((vi[sel, None] + off[None, :, 1]) * rw + ui[sel, None] + off[None, :, 0]).ravel())
+        zz.append(np.repeat(z[sel].astype(np.float32), len(off)))
+        ids.append(np.repeat(sel, len(off)))
+    zbuf = np.full(rh * rw, np.inf, np.float32)
+    idx = np.full(rh * rw, -1, np.int64)
+    if lin:
+        lin, zz, ids = np.concatenate(lin), np.concatenate(zz), np.concatenate(ids)
+        np.minimum.at(zbuf, lin, zz)
+        hit = zz <= zbuf[lin]
+        idx[lin[hit]] = ids[hit]
+    return idx.reshape(rh, rw), zbuf.reshape(rh, rw)
+
+
+def _fixed(p):
+    return int(round(float(p[0]) * 16.0)), int(round(float(p[1]) * 16.0))
+
+
+def _segment(vis, hid, zbuf, a, b, cam, width):
+    R, t, f, cx, cy, near = cam
+    pa, pb = R @ a + t, R @ b + t
+    if pa[2] <= near and pb[2] <= near:
+        return
+    if pa[2] <= near:
+        pa = pa + (near - pa[2]) / (pb[2] - pa[2]) * (pb - pa)
+    elif pb[2] <= near:
+        pb = pb + (near - pb[2]) / (pa[2] - pb[2]) * (pa - pb)
+    ua = np.array([pa[0] / pa[2] * f + cx, pa[1] / pa[2] * f + cy])
+    ub = np.array([pb[0] / pb[2] * f + cx, pb[1] / pb[2] * f + cy])
+    rh, rw = zbuf.shape
+    n = int(np.clip(np.linalg.norm(ub - ua) / 4.0, 1, 800))
+    ts = (np.arange(n) + 0.5) / n
+    us, vs = ua[0] + (ub[0] - ua[0]) * ts, ua[1] + (ub[1] - ua[1]) * ts
+    zs = 1.0 / ((1.0 - ts) / pa[2] + ts / pb[2])
+    inside = (us >= 0) & (us < rw) & (vs >= 0) & (vs < rh)
+    ui = np.clip(us, 0, rw - 1).astype(np.int64)
+    vi = np.clip(vs, 0, rh - 1).astype(np.int64)
+    hidden = inside & (zs > zbuf[vi, ui] * 1.012)
+    cuts = [0, *(np.flatnonzero(hidden[1:] != hidden[:-1]) + 1).tolist(), n]
+    for i0, i1 in zip(cuts[:-1], cuts[1:]):
+        cv2.line(hid if hidden[i0] else vis, _fixed(ua + (ub - ua) * (i0 / n)), _fixed(ua + (ub - ua) * (i1 / n)), 255, width, cv2.LINE_AA, 4)
+
+
+def _screen(p, cam):
+    R, t, f, cx, cy, near = cam
+    q = R @ np.asarray(p, np.float64) + t
+    if q[2] <= near:
+        return None
+    return np.array([q[0] / q[2] * f + cx, q[1] / q[2] * f + cy])
+
+
+def _draw_camera(im, zbuf, cam, shape, col, alpha, width, dot):
+    o, cs, tip = shape
+    vis, hid, fill = (np.zeros(zbuf.shape, np.uint8) for _ in range(3))
+    for k in range(4):
+        _segment(vis, hid, zbuf, o, cs[k], cam, width)
+        _segment(vis, hid, zbuf, cs[k], cs[(k + 1) % 4], cam, width)
+    quad = [_screen(c, cam) for c in cs]
+    if all(q is not None for q in quad):
+        cv2.fillConvexPoly(fill, np.array([_fixed(q) for q in quad], np.int32), 255, cv2.LINE_AA, 4)
+    top = [_screen(p, cam) for p in (0.72 * cs[0] + 0.28 * cs[1], 0.28 * cs[0] + 0.72 * cs[1], tip)]
+    if all(q is not None for q in top):
+        cv2.fillConvexPoly(vis, np.array([_fixed(q) for q in top], np.int32), 255, cv2.LINE_AA, 4)
+    _paint(im, fill, col, 0.12 * alpha)
+    _paint(im, hid, col, 0.34 * alpha)
+    _paint(im, vis, col, alpha)
+    centre = _screen(o, cam)
+    if centre is not None:
+        _disc(im, centre[0], centre[1], dot + 0.75 * width, (255, 255, 255), alpha)
+        _disc(im, centre[0], centre[1], dot, col, alpha)
+    plane = _screen(cs.mean(axis=0), cam)
+    return centre, plane
 
 
 def _scene_rig(scene):
-    pts = scene["pts"]
-    c_ego = scene["c_ego"]
-    w_pt = scene["wearer_pt"]
-    if len(pts) >= 20:
-        lo, hi = np.percentile(pts, 12, axis=0), np.percentile(pts, 88, axis=0)
-        med = np.median(pts, axis=0)
-        span = float(np.linalg.norm(hi - lo))
-        y_floor = float(np.percentile(pts[:, 1], 90))
-    else:
-        med = 0.5 * (c_ego + w_pt)
-        span = max(float(np.linalg.norm(c_ego)), 2.0)
-        y_floor = float(max(c_ego[1], w_pt[1]) + 0.5)
-    focus = 0.34 * w_pt + 0.32 * c_ego + 0.20 * np.zeros(3) + 0.14 * med
-    key_pts = np.stack([np.zeros(3), c_ego, w_pt, med], 0)
-    rad_keys = float(np.max(np.linalg.norm(key_pts - focus[None, :], axis=1)))
-    orbit_r = max(2.25 * rad_keys, 0.85 * span, 1.8)
-    cam_d = float(np.clip(0.055 * max(span, rad_keys * 2.0), 0.12, 0.34))
-    g_half = max(0.55 * span, rad_keys * 1.25)
-    grid = []
-    for k in range(-4, 5):
-        off = k * (g_half / 4.0)
-        grid.append((np.array([focus[0] - g_half, y_floor, focus[2] + off]), np.array([focus[0] + g_half, y_floor, focus[2] + off])))
-        grid.append((np.array([focus[0] + off, y_floor, focus[2] - g_half]), np.array([focus[0] + off, y_floor, focus[2] + g_half])))
-    return focus, orbit_r, cam_d, grid
+    pts = np.asarray(scene["pts"], np.float64)
+    c_ego = np.asarray(scene["c_ego"], np.float64)
+    w_pt = np.asarray(scene["wearer_pt"], np.float64)
+    others = [np.asarray(p, np.float64) for c, p in scene.get("cand_pts", {}).items() if int(c) != int(scene["wearer"])]
+    keys = np.stack([np.zeros(3), c_ego, w_pt] + others, 0)
+    med = np.median(pts, axis=0) if len(pts) >= 20 else 0.5 * (c_ego + w_pt)
+    focus = 0.34 * w_pt + 0.32 * c_ego + 0.14 * med
+    up = np.array([0.0, -1.0, 0.0])
+    back = unit(-focus)
+    e1 = back - (back @ up) * up
+    if np.linalg.norm(e1) < 1e-6:
+        e1 = np.array([0.0, 0.0, -1.0])
+    e1 = unit(e1)
+    return dict(focus=focus, keys=keys, up=up, e1=e1, e2=np.cross(up, e1), el0=math.asin(float(np.clip(back @ up, -0.85, 0.85))))
 
 
-def _compose_frame(vp, labels, exo_im, ego_im, scene, scores, phase_txt, bar_alpha, width, height, pad, left_w, hdr_h, img_h, vp_x, vp_y, fonts):
-    f_title, f_small, f_tiny = fonts
-    im = Image.new("RGB", (width, height), COL_BG)
-    dr = ImageDraw.Draw(im)
-    y_exo = pad
-    y_ego = y_exo + hdr_h + img_h + pad
-    y_bar = y_ego + hdr_h + img_h + pad
-    bar_h = max(36, height - pad - y_bar)
-    for rx, ry, rw, rh in ((pad, y_exo, left_w, hdr_h + img_h), (pad, y_ego, left_w, hdr_h + img_h), (pad, y_bar, left_w, bar_h), (vp_x, vp_y, vp.shape[1] + 2, vp.shape[0] + 2)):
-        dr.rounded_rectangle((rx, ry, rx + rw, ry + rh), radius=8, fill=COL_CARD, outline=COL_BORDER, width=1)
-    im.paste(Image.fromarray(exo_im), (pad + 1, y_exo + hdr_h - 1))
-    im.paste(Image.fromarray(ego_im), (pad + 1, y_ego + hdr_h - 1))
-    im.paste(Image.fromarray(vp), (vp_x + 1, vp_y + 1))
-    dr = ImageDraw.Draw(im)
-    dr.text((pad + 10, y_exo + max(3, (hdr_h - 14) // 2)), "EXO VIEW  (3rd-person)", fill=COL_EXO, font=f_small)
-    dr.text((pad + 10, y_ego + max(3, (hdr_h - 14) // 2)), "EGO VIEW  (1st-person)", fill=COL_EGO, font=f_small)
-    dr.text((pad + 10, y_bar + 5), "EGORAY READOUT  (lower = better)", fill=COL_MUTED, font=f_tiny)
-    ranked = sorted(zip(scene["cands"], scores["angle"], scores["score"]), key=lambda x: x[2])[:4]
-    max_s = max([r[2] for r in ranked if np.isfinite(r[2])] + [1.0])
-    row_y = y_bar + 22
-    row_step = max(13, (bar_h - 26) // max(len(ranked), 1))
-    bx0 = pad + min(48, left_w // 5)
-    bx1 = max(bx0 + 24, pad + left_w - min(88, left_w // 3))
-    for cid, ang, sc in ranked:
-        if row_y + 11 > y_bar + bar_h - 2:
-            break
-        is_w = int(cid) == scene["wearer"]
-        lbl = f"#{cid}*" if is_w else f"#{cid}"
-        dr.text((pad + 10, row_y), lbl, fill=COL_WEARER if is_w else COL_TEXT, font=f_tiny)
-        dr.rounded_rectangle((bx0, row_y + 2, bx1, row_y + 10), radius=3, fill=(32, 39, 52))
-        frac = float(np.clip(sc / max(max_s, 1e-6), 0.05, 1.0)) * float(bar_alpha)
-        bw = max(4, int(round((bx1 - bx0) * frac)))
-        dr.rounded_rectangle((bx0, row_y + 2, bx0 + bw, row_y + 10), radius=3, fill=COL_WEARER if is_w else (140, 92, 98))
-        val = f"{ang:.1f}° · {sc:.2f}" if bar_alpha > 0.1 else "..."
-        dr.text((bx1 + 6, row_y), val, fill=COL_WEARER if is_w else COL_MUTED, font=f_tiny)
-        row_y += row_step
-    px, py = vp_x + 12, vp_y + 10
-    pill_w = min(vp.shape[1] - 24, max(200, len(phase_txt) * 8 + 26))
-    dr.rounded_rectangle((px, py, px + pill_w, py + 26), radius=13, fill=(14, 18, 26), outline=COL_BORDER, width=1)
-    dr.text((px + 12, py + 5), phase_txt, fill=COL_TEXT, font=f_title)
-    if vp.shape[1] >= 580:
-        lx = vp_x + vp.shape[1] - 312
-        if lx > px + pill_w + 10:
-            dr.rounded_rectangle((lx, py, vp_x + vp.shape[1] - 10, py + 26), radius=13, fill=(14, 18, 26), outline=COL_BORDER, width=1)
-            cx_leg = lx + 12
-            for name, col in (("Exo", COL_EXO), ("Ego", COL_EGO), ("Wearer", COL_WEARER), ("Other", COL_OTHER)):
-                dr.ellipse((cx_leg, py + 8, cx_leg + 9, py + 17), fill=col)
-                dr.text((cx_leg + 13, py + 6), name, fill=COL_MUTED, font=f_tiny)
-                cx_leg += 72
-    placed = []
-    ordered_labels = sorted(labels, key=lambda x: 1 if x[2].startswith("#") else 0)
-    for lx_i, ly_i, txt, col, (ox, oy) in ordered_labels:
-        tw = max(32 if txt.startswith("#") else 56, len(txt) * 7 + 12)
-        tx = int(np.clip(vp_x + lx_i + ox, vp_x + 8, vp_x + vp.shape[1] - tw - 8))
-        ty = int(np.clip(vp_y + ly_i + oy, vp_y + 42, vp_y + vp.shape[0] - 24))
-        for px0, py0, px1, py1 in placed:
-            if not (tx + tw + 4 < px0 or tx > px1 + 4 or ty + 20 < py0 or ty > py1 + 4):
-                ty = min(vp_y + vp.shape[0] - 24, py1 + 4)
-        placed.append((tx, ty, tx + tw, ty + 18))
-        dr.rounded_rectangle((tx, ty, tx + tw, ty + 18), radius=5, fill=(14, 18, 26), outline=col, width=1)
-        dr.text((tx + 6, ty + 3), txt, fill=col, font=f_tiny)
-    return np.asarray(im)
+def _fit_radius(rig, f_rel, aspect):
+    q0 = rig["keys"] - rig["focus"][None, :]
+    must, rest = 0.0, 0.0
+    for u in np.linspace(0.0, 1.0, 9)[:-1]:
+        q = q0 @ _orbit(rig, 1.0, float(u))[0].T
+        need = np.maximum(np.abs(q[:, 0]) * f_rel / 0.36, np.abs(q[:, 1]) * f_rel * aspect / 0.33) - q[:, 2]
+        must = max(must, float(need[:3].max()))
+        rest = max(rest, float(need.max()))
+    return max(must, min(rest, 1.25 * must))
 
 
-def render_animation(scene, exo, ego, q, regs, scores, uv_exo, uv_ego, out_path, width=960, height=480, frames=135, fps=15, ss=1.5, still_path=None):
-    pad = max(8, int(round(min(width, height) * 0.021)))
-    left_w = max(210, int(round(width * 0.31)))
-    hdr_h = max(20, int(round(height * 0.044)))
-    bar_min = max(72, int(round(height * 0.19)))
-    img_h = max(72, (height - 4 * pad - 2 * hdr_h - bar_min) // 2)
-    vp_x = pad + left_w + pad
-    vp_y = pad
-    vp_w = width - vp_x - pad
-    vp_h = height - 2 * pad
-    base_exo, ann_exo, base_ego, ann_ego = _prepare_exo_cards(exo, ego, q, regs, scene["wearer"], uv_exo, uv_ego, left_w - 2, img_h)
-    focus, orbit_r, cam_d, grid_pts = _scene_rig(scene)
-    f_scale = min(1.0, height / 520.0)
-    fonts = (_font(max(10, int(round(13 * f_scale))), True), _font(max(9, int(round(12 * f_scale))), True), _font(max(9, int(round(11 * f_scale))), False))
-    exo_dir = unit(np.zeros(3) - focus)
-    base_az = math.atan2(exo_dir[0], exo_dir[2])
-    base_el = math.asin(np.clip(-exo_dir[1], -0.85, 0.85))
-    out_frames = []
-    still_idx = int(round(frames * 0.72))
-    for k in range(frames):
-        u = k / max(frames, 1)
-        if u < 0.22:
-            p = _ease(u / 0.22)
-            az = base_az + math.radians(15.0) * p
-            el = base_el + math.radians(11.0) * p
-            rad = float(np.linalg.norm(focus)) * (1.0 - p) + orbit_r * p
-            exo_cam_a, ego_a, mask_a, ray_p, bar_a = p, 0.0, 0.0, 0.0, 0.0
-            phase_txt = "1/4  3D Scene Reconstruction"
-        elif u < 0.44:
-            p = _ease((u - 0.22) / 0.22)
-            az = base_az + math.radians(15.0 + 9.0 * p)
-            el = base_el + math.radians(11.0 + 5.0 * p)
-            rad = orbit_r
-            exo_cam_a, ego_a, mask_a, ray_p, bar_a = 1.0, p, _ease(max(0.0, (p - 0.65) / 0.35)) * 0.5, 0.0, 0.0
-            phase_txt = "2/4  Exo + Ego Relative Pose"
-        elif u < 0.84:
-            p = _ease((u - 0.44) / 0.40)
-            az = base_az + math.radians(24.0 - 42.0 * p)
-            el = base_el + math.radians(16.0 - 3.0 * p)
-            rad = orbit_r * (1.0 - 0.04 * math.sin(math.pi * p))
-            exo_cam_a, ego_a = 1.0, 1.0
-            mask_a = 0.5 + 0.5 * _ease(min(1.0, p * 3.0))
-            ray_p = _ease(min(1.0, max(0.0, (p - 0.08) / 0.48)))
-            bar_a = _ease(min(1.0, max(0.0, (p - 0.22) / 0.40)))
-            phase_txt = f"3/4  EgoRay Epipole -> Wearer #{scene['wearer']}"
+def _vignette(rw, rh, cx, cy):
+    x = np.abs(np.arange(rw, dtype=np.float32) - cx) / (0.5 * rw)
+    y = np.abs(np.arange(rh, dtype=np.float32) - cy) / (0.43 * rh)
+    v = (x[None, :] ** 4 + y[:, None] ** 4) ** 0.25
+    return 1.0 - _fade(v, 0.8, 1.0).astype(np.float32)
+
+
+def _fade(x, lo, hi):
+    t = np.clip((x - lo) / (hi - lo), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _stretch(scene):
+    pts = np.asarray(scene["pts"], np.float64)
+    K = scene["K_exo"]
+    x0, y0, x1, y1 = scene["boxes"][0]
+    exo = np.flatnonzero((np.asarray(scene["view"]) == 0) & (pts[:, 2] > 1e-6))
+    pitch = math.sqrt((x1 - x0) * (y1 - y0) / max(len(exo), 1))
+    rep = np.ones(len(pts), np.int64)
+    span = np.zeros(len(pts))
+    if len(exo) > 100:
+        z = pts[exo, 2]
+        gw, gh = max(2, int((x1 - x0) / pitch)), max(2, int((y1 - y0) / pitch))
+        gx = np.clip(((pts[exo, 0] / z * K[0, 0] + K[0, 2] - x0) / (x1 - x0) * gw).astype(np.int64), 0, gw - 1)
+        gy = np.clip(((pts[exo, 1] / z * K[1, 1] + K[1, 2] - y0) / (y1 - y0) * gh).astype(np.int64), 0, gh - 1)
+        cell = gy * gw + gx
+        cnt = np.bincount(cell, minlength=gw * gh)
+        D = np.where(cnt > 0, np.bincount(cell, weights=z, minlength=gw * gh) / np.maximum(cnt, 1), np.nan).reshape(gh, gw)
+        G = np.zeros((gh, gw))
+        dv, du = np.nan_to_num(np.abs(np.diff(D, axis=0))), np.nan_to_num(np.abs(np.diff(D, axis=1)))
+        G[:-1] = np.maximum(G[:-1], dv)
+        G[1:] = np.maximum(G[1:], dv)
+        G[:, :-1] = np.maximum(G[:, :-1], du)
+        G[:, 1:] = np.maximum(G[:, 1:], du)
+        g = G.ravel()[cell]
+        g[g > 0.06 * z] = 0.0
+        rep[exo] = np.clip(np.ceil(g / (1.1 * pitch / K[0, 0] * z)), 1, 6)
+        span[exo] = g / z
+    idx = np.repeat(np.arange(len(pts)), rep)
+    t = (np.arange(len(idx)) - np.repeat(np.cumsum(rep) - rep, rep) + 0.5) / rep[idx] - 0.5
+    return pts[idx] * (1.0 + t * span[idx])[:, None], idx, pitch / K[0, 0]
+
+
+def _crop(pts, is_exo, scene, rig):
+    K = scene["K_exo"]
+    x0, y0, x1, y1 = scene["boxes"][0]
+    z = pts[:, 2]
+    zs = np.maximum(z, 1e-9)
+    xn = np.abs(pts[:, 0] / zs * K[0, 0] + K[0, 2] - 0.5 * (x0 + x1)) / (0.5 * (x1 - x0))
+    yn = np.abs(pts[:, 1] / zs * K[1, 1] + K[1, 2] - 0.5 * (y0 + y1)) / (0.5 * (y1 - y0))
+    reach = float(max(rig["keys"][:, 2].max(), np.linalg.norm(rig["focus"])))
+    far = float(np.clip(np.percentile(z[is_exo], 90), 1.5 * reach, 2.6 * reach)) if is_exo.any() else 2.0 * reach
+    a = 1.0 - _fade(np.maximum(xn, yn), 0.95, 1.12)
+    a *= 1.0 - _fade(z, 0.8 * far, far)
+    return a * _fade(z, 0.10 * reach, 0.22 * reach)
+
+
+def _prepare(scene, rig):
+    pts, idx, pitch = _stretch(scene)
+    rgb, cand, is_exo = np.asarray(scene["rgb"])[idx], np.asarray(scene["cand"])[idx], np.asarray(scene["view"])[idx] == 0
+    rank = np.zeros(len(pts))
+    for m, d in ((is_exo, np.linalg.norm(pts, axis=1)), (~is_exo, np.linalg.norm(pts - scene["c_ego"][None, :], axis=1))):
+        if m.any():
+            rank[m] = np.argsort(np.argsort(d[m])) / max(int(m.sum()) - 1, 1)
+    return dict(pts=pts, rgb=rgb.astype(np.float32), tint=colorize_points(rgb, cand, scene["wearer"], 1.0).astype(np.float32), is_exo=is_exo, rank=rank,
+                worn=cand == int(scene["wearer"]), alpha=_crop(pts, is_exo, scene, rig), rnd=np.random.default_rng(0).random(len(pts)),
+                size=0.78 * pitch * np.maximum(pts[:, 2], 0.0))
+
+
+def _close(layers, cover, zbuf):
+    cov = cv2.blur(cover.astype(np.float32), (7, 7))
+    hole = ~cover & (cov > 0.42)
+    for layer in layers:
+        layer[hole] = cv2.blur(layer, (7, 7))[hole] / cov[hole, None]
+    zbuf[hole] = cv2.erode(zbuf, np.ones((7, 7), np.uint8))[hole]
+
+
+def _project(S, cam, V):
+    pc = S["pts"] @ cam[0].T + cam[1]
+    z = np.maximum(pc[:, 2], 1e-9)
+    size = np.clip(S["size"] * V["f"] / z, 0.6, 6.5 * V["ss"])
+    alpha = S["alpha"] * np.clip((z / V["rad"] - 0.22) / 0.18, 0.0, 1.0) * (pc[:, 2] > cam[5])
+    return (pc[:, 0] / z * V["f"] + V["cx"], pc[:, 1] / z * V["f"] + V["cy"], z, size), alpha
+
+
+def _cloud(P, alpha, cols, rw, rh):
+    u, v, z, size = P
+    outs = [np.zeros((rh, rw, 4), np.float32) for _ in cols]
+    zbuf = np.full((rh, rw), np.inf, np.float32)
+    for part in (alpha >= 0.98, (alpha > 0.02) & (alpha < 0.98)):
+        k = np.flatnonzero(part)
+        idx, zb = _splat(u[k], v[k], z[k], size[k], rw, rh)
+        m = idx >= 0
+        hit = k[idx[m]]
+        tops = []
+        for c in cols:
+            top = np.zeros((rh, rw, 4), np.float32)
+            top[m, 3] = alpha[hit]
+            top[m, :3] = c[hit] / 255.0 * alpha[hit][:, None]
+            tops.append(top)
+        _close(tops, m, zb)
+        front = zb < zbuf
+        for im, top in zip(outs, tops):
+            im[front] = top[front] + im[front] * (1.0 - top[front][:, 3:4])
+        zbuf = np.minimum(zbuf, np.where(tops[0][..., 3] > 0.5, zb, np.inf))
+    return outs, zbuf
+
+
+def _glyphs(scene, cam, V):
+    out = []
+    for name, col, origin, Rf, K, box in (("Exo", COL_EXO, np.zeros(3), np.eye(3), scene["K_exo"], scene["boxes"][0]),
+                                          ("Ego", COL_EGO, np.asarray(scene["c_ego"], np.float64), scene["R_ego"], scene["K_ego"], scene["boxes"][1])):
+        z = float((cam[0] @ origin + cam[1])[2])
+        if z > cam[5]:
+            depth = 0.095 * V["rw"] / V["f"] * z / max((box[2] - box[0]) / K[0, 0], (box[3] - box[1]) / K[1, 1])
+            out.append((name, col, z, _frustum_points(origin, Rf, K, box, depth)))
+    return out
+
+
+def _label(centre, plane, dist):
+    away = centre - plane if plane is not None else np.array([0.0, -1.0])
+    return centre + away / max(float(np.linalg.norm(away)), 1e-6) * dist
+
+
+def _view(scene, L, ss):
+    rw, rh = int(round(L["vw"] * ss)), int(round(L["vh"] * ss))
+    rig = _scene_rig(scene)
+    rad = _fit_radius(rig, 1.5, rw / rh)
+    S = _prepare(scene, rig)
+    R, t = _orbit(rig, rad, 0.0)
+    kc = rig["keys"][:3] @ R.T + t
+    k0, k1 = (g(kc[:, :2] / kc[:, 2:3], axis=0) for g in (np.min, np.max))
+    pc = S["pts"] @ R.T + t
+    ok = (S["alpha"] > 0.35) & (pc[:, 2] > 0.25 * rad)
+    xy = pc[:, :2] / np.maximum(pc[:, 2:3], 1e-9)
+    if (ok & S["worn"]).sum() > 50:
+        k0, k1 = np.minimum(k0, np.percentile(xy[ok & S["worn"]], 4.0, axis=0)), np.maximum(k1, np.percentile(xy[ok & S["worn"]], 96.0, axis=0))
+    c0, c1 = (np.percentile(xy[ok], q, axis=0) for q in (4.0, 96.0)) if ok.sum() > 50 else (k0, k1)
+    c0, c1 = np.minimum(c0, k0), np.maximum(c1, k1)
+    box = np.array([rw, rh], np.float64)
+    fk = float(np.min(np.array([0.64, 0.58]) * box / np.maximum(k1 - k0, 1e-6)))
+    f = float(np.clip(np.min(np.array([0.80, 0.69]) * box / np.maximum(c1 - c0, 1e-6)), 0.6 * fk, fk))
+    c = np.array([0.5, 0.45]) * box - f * 0.5 * (c0 + c1)
+    c += np.maximum(np.array([0.14, 0.13]) * box - (f * k0 + c), 0.0) - np.maximum(f * k1 + c - np.array([0.86, 0.77]) * box, 0.0)
+    return dict(rw=rw, rh=rh, ss=ss, s=L["s"], size=(L["vw"], L["vh"]), f=f, cx=float(c[0]), cy=float(c[1]), rig=rig, rad=rad, S=S,
+                mask=_vignette(rw, rh, 0.5 * rw, 0.46 * rh), lw=max(1.0, 1.8 * L["s"] * ss), dot=3.6 * L["s"] * ss)
+
+
+def _render_view(scene, V, T, u):
+    S, rw, rh, ss = V["S"], V["rw"], V["rh"], V["ss"]
+    R, t = _orbit(V["rig"], V["rad"], u)
+    cam = (R, t, V["f"], V["cx"], V["cy"], 0.03 * V["rad"])
+    P, alpha = _project(S, cam, V)
+    rev = np.where(S["is_exo"], T["exo_pts"], T["ctx_pts"])
+    alpha = alpha * (np.clip((rev * 1.25 - S["rank"]) / 0.25, 0.0, 1.0) > S["rnd"])
+    (im,), zbuf = _cloud(P, alpha, (S["rgb"] + T["tint"] * (S["tint"] - S["rgb"]),), rw, rh)
+    im *= (V["mask"] * T["fade"])[..., None]
+    lw = int(round(V["lw"]))
+    tip = np.asarray(scene["c_ego"], np.float64) * T["ray"]
+    if np.linalg.norm(tip) > 1e-6:
+        vis, hid = np.zeros((rh, rw), np.uint8), np.zeros((rh, rw), np.uint8)
+        _segment(vis, hid, zbuf, np.zeros(3), tip, cam, max(1, int(round(1.33 * V["lw"]))))
+        _paint(im, hid, COL_EGO, 0.42 * T["fade"])
+        _paint(im, vis, COL_EGO, T["fade"])
+        head = _screen(tip, cam)
+        if head is not None and T["ray"] < 1.0:
+            _disc(im, head[0], head[1], V["dot"] + lw, (255, 255, 255), T["fade"])
+            _disc(im, head[0], head[1], V["dot"], COL_EGO, T["fade"])
+    labels = []
+    for name, col, _, shape in _glyphs(scene, cam, V):
+        a = T[name] * T["fade"]
+        if a > 0.01:
+            centre, plane = _draw_camera(im, zbuf, cam, shape, col, a, lw, V["dot"])
+            if centre is not None:
+                labels.append((name, col, _label(centre, plane, 19.0 * V["s"] * ss) / ss, a))
+    return cv2.resize(im, V["size"], interpolation=cv2.INTER_AREA), labels
+
+
+def _layout(width, height):
+    s = height / 800.0
+    m = max(4, int(round(8 * s)))
+    gap = max(6, int(round(18 * s)))
+    row = max(14, int(round(37 * s)))
+    lw = int(round(min(0.33 * width, (height - 2 * m - 2 * gap - 4 * row) / 2 * 16 / 9)))
+    ch = (height - 2 * m - 2 * gap - 4 * row) // 2
+    vx = m + lw + max(8, int(round(24 * s)))
+    return dict(w=width, h=height, s=s, m=m, gap=gap, row=row, lw=lw, ch=ch, vx=vx, vy=0, vw=width - vx, vh=height)
+
+
+def _panel(cards, L, scene, scores, F):
+    s, m = L["s"], L["m"]
+    items = []
+
+    def chip(x, y, txt, key, col, chan=None):
+        w, h = _chip_size(txt, F[key][0])
+        items.extend([("box", chan, 1.0, x, y, w, h, col, False), ("txt", chan, 1.0, x + w / 2, y + h / 2, txt, key, (255, 255, 255), "mm")])
+        return h
+
+    inset = int(round(12 * s))
+    for name, col, key in (("Exo", COL_EXO, "exo"), ("Ego", COL_EGO, "ego")):
+        c = cards[key]
+        ch, cw = c["rgba"].shape[:2]
+        items.append(("img", None, 1.0, c["x"], c["y"], c["rgba"]))
+        if c["ann"] is not None:
+            items.append(("img", "tint", 1.0, c["x"], c["y"], c["ann"]))
+        chip(c["x"] + inset, c["y"] + inset, name, "chip", col)
+        for cid, tx, ty, is_w in c["tags"]:
+            tw, th = _chip_size(f"#{cid}", F["tag"][0])
+            x = int(np.clip(c["x"] + tx - tw / 2, c["x"] + 2, c["x"] + cw - tw - 2))
+            y = int(np.clip(c["y"] + ty - th - 4 * s, c["y"] + 2, c["y"] + ch - th - 2))
+            chip(x, y, f"#{cid}", "tag", COL_WEARER if is_w else COL_OTHER, "tint")
+        if c["mark"] is not None:
+            x, y = c["x"] + c["mark"][0], c["y"] + c["mark"][1]
+            items.extend([("dot", "mark", 0.9, x, y, 10.0 * s, (255, 255, 255), 5.0 * s), ("dot", "mark", 1.0, x, y, 10.0 * s, c["mark_col"], 2.4 * s),
+                          ("dot", "mark", 0.9, x, y, 5.6 * s, (255, 255, 255), 0.0), ("dot", "mark", 1.0, x, y, 3.6 * s, c["mark_col"], 0.0)])
+    ranked = sorted(zip(scene["cands"], scores["angle"], scores["score"]), key=lambda r: r[2])[:4]
+    top = max([float(r[2]) for r in ranked if np.isfinite(r[2])] + [1e-6])
+    x0, y0 = m, L["h"] - m - L["row"] * 4
+    bx0 = x0 + max([_chip_size(f"#{int(r[0])}", F["chip"][0])[0] for r in ranked] + [0]) + int(round(14 * s))
+    bx1 = x0 + L["lw"] - int(math.ceil(F["num"][0].getlength("00.00°"))) - int(round(14 * s))
+    bh = max(3, int(round(8 * s)))
+    for i, (cid, ang, sc) in enumerate(ranked if bx1 - bx0 >= 8 else ()):
+        yc = y0 + i * L["row"] + L["row"] // 2
+        is_w = int(cid) == int(scene["wearer"])
+        col = COL_WEARER if is_w else COL_OTHER
+        chip(x0, yc - _chip_size("#", F["chip"][0])[1] // 2, f"#{int(cid)}", "chip", col, "bars")
+        frac = math.sqrt(float(np.clip(sc / top, 0.0, 1.0))) if np.isfinite(sc) else 1.0
+        items.extend([("box", "bars", 0.22, bx0, yc - bh // 2, bx1 - bx0, bh, COL_TEXT, False),
+                      ("box", "bars", 1.0 if is_w else 0.8, bx0, yc - bh // 2, max(bh, (bx1 - bx0) * frac), bh, col, True),
+                      ("txt", "bars", 1.0, x0 + L["lw"], yc, f"{ang:.2f}°" if ang < 9.995 else f"{ang:.1f}°", "num", col if is_w else COL_TEXT, "rm")])
+    r_n = 12.5 * s
+    widths = [2 * r_n + 9 * s + F["step"][0].getlength(t) for t in STEPS]
+    sep = 34 * s
+    x = L["vx"] + (L["vw"] - sum(widths) - sep * (len(STEPS) - 1)) / 2
+    yc = L["h"] - m - 16 * s
+    for i, txt in enumerate(STEPS):
+        items.extend([("dot", f"step{i}", 1.0, x + r_n, yc, r_n, COL_TEXT, 0.0), ("txt", f"step{i}", 1.0, x + r_n, yc, str(i + 1), "tag", (255, 255, 255), "mm"),
+                      ("txt", f"step{i}", 1.0, x + 2 * r_n + 9 * s, yc, txt, "step", COL_TEXT, "lm")])
+        x += widths[i] + sep
+    return items
+
+
+def _draw(im, items, T, F):
+    for kind, chan, alpha, *g in items:
+        a = alpha * (T[chan] * (T["fade"] if chan in CUES else 1.0) if chan else 1.0)
+        if a <= 0:
+            continue
+        if kind == "img":
+            _over(im, g[2][..., 3], g[2][..., :3], g[0], g[1], a)
+        elif kind == "box":
+            x, y, w, h, col, grow = g
+            w, h = int(round(max(h, w * T[chan]) if grow else w)), int(round(h))
+            _over(im, _rrect(w, h, h // 2), col, int(round(x)), int(round(y)), a)
+        elif kind == "txt":
+            x, y, txt, key, col, anchor = g
+            _text(im, x, y, txt, F[key][0], col, a, anchor)
         else:
-            p = _ease((u - 0.84) / 0.16)
-            az = base_az + math.radians(-18.0 * (1.0 - p))
-            el = base_el + math.radians(13.0 * (1.0 - p))
-            rad = orbit_r * (1.0 - p) + float(np.linalg.norm(focus)) * p
-            fade = 1.0 - _ease(max(0.0, (p - 0.50) / 0.50))
-            exo_cam_a, ego_a, mask_a, ray_p, bar_a = fade, fade, fade, fade, fade
-            phase_txt = f"4/4  Wearer #{scene['wearer']} Identified"
-        el = float(np.clip(el, math.radians(-25.0), math.radians(48.0)))
-        eye = focus + rad * np.array([math.cos(el) * math.sin(az), -math.sin(el), math.cos(el) * math.cos(az)], np.float64)
-        R_cam, t_cam = _look_at(eye, focus)
-        vp, labels = _render_viewport(scene, R_cam, t_cam, vp_w - 2, vp_h - 2, ss, mask_a, ego_a, ray_p, exo_cam_a, grid_pts, cam_d)
-        exo_im = cv2.addWeighted(base_exo, 1.0 - mask_a, ann_exo, mask_a, 0.0)
-        ego_im = cv2.addWeighted(base_ego, 1.0 - mask_a, ann_ego, mask_a, 0.0)
-        frame = _compose_frame(vp, labels, exo_im, ego_im, scene, scores, phase_txt, bar_a, width, height, pad, left_w, hdr_h, img_h, vp_x, vp_y, fonts)
-        out_frames.append(frame)
-        if still_path and k == still_idx:
-            Path(still_path).parent.mkdir(parents=True, exist_ok=True)
-            Image.fromarray(frame).save(str(still_path))
+            x, y, r, col, width = g
+            _disc(im, x, y, r, col, a, max(1, int(round(width))) if width else 0)
+
+
+def _place(labels, L, font):
+    placed = []
+    for txt, col, pos, a in labels:
+        w, h = _chip_size(txt, font)
+        x = int(np.clip(L["vx"] + pos[0] - w / 2, L["vx"] + 2, L["w"] - w - 2))
+        y = int(np.clip(L["vy"] + pos[1] - h / 2, 2, L["h"] - h - 2))
+        for px, py, pw, ph, *_ in placed:
+            if x < px + pw + 3 and px < x + w + 3 and y < py + ph + 3 and py < y + h + 3:
+                y = py - h - 3 if py - h - 3 > 2 else py + ph + 3
+        placed.append((x, y, w, h, txt, col, a))
+    return placed
+
+
+def _to_rgba(im):
+    a = np.clip(im[..., 3:4], 0.0, 1.0)
+    rgb = np.where(a > 1e-4, im[..., :3] / np.maximum(a, 1e-4), 0.0)
+    return (np.concatenate([np.clip(rgb, 0.0, 1.0), a], 2) * 255.0 + 0.5).astype(np.uint8)
+
+
+def _to_rgb(im, background):
+    bg = np.asarray(background, np.float32) / 255.0
+    return (np.clip(im[..., :3] + (1.0 - im[..., 3:4]) * bg, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+
+
+def _timeline(u):
+    live = u >= FADE[1]
+    T = {k: _ramp(u, a, b) if live else 1.0 for k, (a, b) in CUES.items()}
+    T["fade"] = 1.0 if live else 1.0 - _ramp(u, *FADE)
+    step = (int(np.searchsorted(STEP_AT, u, side="right")) - 1) % 3
+    T.update({f"step{i}": 1.0 if i == step else 0.5 for i in range(3)})
+    return T
+
+
+def _cue(a, b):
+    return (0.0, 1.0), (FADE[0], 1.0), (FADE[1], 0.0), (a, 0.0), (b, 1.0), (1.0, 1.0)
+
+
+def _hex(col):
+    return "#%02x%02x%02x" % tuple(col)
+
+
+def _uri(rgba, quality=84):
+    buf = io.BytesIO()
+    Image.fromarray(rgba).save(buf, "WEBP", quality=quality)
+    return "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _emit(items, F):
+    out = []
+    for chan, run in itertools.groupby(items, key=lambda it: it[1]):
+        out.append(f'<g class="c-{chan}">' if chan else "<g>")
+        for kind, _, alpha, *g in run:
+            if kind == "img":
+                x, y, rgba = g
+                out.append(f'<image x="{x}" y="{y}" width="{rgba.shape[1]}" height="{rgba.shape[0]}" href="{_uri(rgba, 88)}"/>')
+            elif kind == "box":
+                x, y, w, h, col, grow = g
+                rect = f'width="{w:.1f}" height="{h:.1f}" rx="{h / 2:.1f}" fill="{_hex(col)}"' + (f' fill-opacity="{alpha:g}"' if alpha < 1 else "")
+                out.append(f'<g transform="translate({x:.1f} {y:.1f})"><rect class="g-{chan}" {rect}/></g>' if grow else f'<rect x="{x:.1f}" y="{y:.1f}" {rect}/>')
+            elif kind == "txt":
+                x, y, txt, key, col, anchor = g
+                font, weight = F[key]
+                out.append(f'<text x="{x:.1f}" y="{y + 0.36 * font.size:.1f}" font-size="{font.size:g}" font-weight="{weight}" fill="{_hex(col)}" '
+                           f'text-anchor="{dict(l="start", m="middle", r="end")[anchor[0]]}">{txt}</text>')
+            else:
+                x, y, r, col, width = g
+                paint = f'fill="none" stroke="{_hex(col)}" stroke-width="{width:.1f}"' if width else f'fill="{_hex(col)}"'
+                paint += f' {"stroke" if width else "fill"}-opacity="{alpha:g}"' if alpha < 1 else ""
+                out.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r:.1f}" {paint}/>')
+        out.append("</g>")
+    return "".join(out)
+
+
+def _svg(scene, V, L, items, F, dur, layers=10):
+    S, rw, rh, ss = V["S"], V["rw"], V["rh"], V["ss"]
+    R, t = _orbit(V["rig"], V["rad"], 0.0)
+    cam = (R, t, V["f"], V["cx"], V["cy"], 0.03 * V["rad"])
+    P, alpha = _project(S, cam, V)
+    d = 1.0 / P[2]
+    seen = alpha > 0.02
+    lo, hi = np.percentile(d[seen], (1.0, 99.0)) if seen.any() else (0.0, 1.0)
+    step = max((hi - lo) / layers, 1e-9)
+    off = np.array([L["vx"], L["vy"]], np.float64)
+    glyphs = _glyphs(scene, cam, V)
+    d_f = 1.0 / V["rad"]
+    amp = 0.0135 * L["vw"] / max([abs(d_f - lo), abs(d_f - hi)] + [abs(d_f - 1.0 / g[2]) for g in glyphs])
+    css, body = [], []
+    swing = f"{dur / 2:g}s cubic-bezier(.37,0,.63,1) {{:g}}s infinite alternate"
+    opacity = lambda v: f"opacity:{v:g}"
+
+    def key(name, knots, decl, timing=f"{dur:g}s cubic-bezier(.45,0,.55,1) infinite"):
+        css.append(f"@keyframes {name}{{" + "".join(f"{100 * u:.4g}%{{{decl(v)}}}" for u, v in knots) + f"}}.{name}{{animation:{name} {timing}}}")
+
+    def sway(name, dk):
+        sx = amp * (d_f - dk)
+        key(f"x{name}", ((0, -sx), (1, sx)), lambda v: f"transform:translate({v:.2f}px)", swing.format(-dur / 4))
+        key(f"y{name}", ((0, 0.3 * sx), (1, -0.3 * sx)), lambda v: f"transform:translate(0,{v:.2f}px)", swing.format(0))
+        return f'<g class="x{name}"><g class="y{name}">'
+
+    def image(rgba):
+        ys, xs = np.nonzero(rgba[..., 3])
+        if not len(xs):
+            return ""
+        x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
+        return f'<image x="{L["vx"] + x0}" y="{L["vy"] + y0}" width="{x1 - x0}" height="{y1 - y0}" href="{_uri(rgba[y0:y1, x0:x1])}"/>'
+
+    for chan in ("Exo", "Ego", "mark", "tint", "bars"):
+        key(f"c-{chan}", _cue(*CUES[chan]), opacity)
+    key("g-bars", ((0, 1), (FADE[1], 1), (FADE[1] + 0.001, 0), (CUES["bars"][0], 0), (CUES["bars"][1], 1), (1, 1)), lambda v: f"transform:scaleX({v:g})")
+    for i in range(3):
+        a0, b0 = STEP_AT[i], STEP_AT[(i + 1) % 3]
+        key(f"c-step{i}", ((0, 0.5), (a0 - 0.02, 0.5), (a0 + 0.02, 1), (b0 - 0.02, 1), (b0 + 0.02, 0.5), (1, 0.5)) if a0 < b0 else
+            ((0, 1), (b0 - 0.02, 1), (b0 + 0.02, 0.5), (a0 - 0.02, 0.5), (a0 + 0.02, 1), (1, 1)), opacity)
+    first, last = CUES["exo_pts"][0], CUES["ctx_pts"][1] - 0.08
+    for k in range(layers):
+        a = alpha * (d < lo + (k + 1) * step) if k < layers - 1 else alpha
+        if k:
+            a = a * np.clip((d - lo - k * step) / (0.35 * step) + 1.0, 0.0, 1.0)
+        if not (a > 0.02).any():
+            continue
+        base, tint = (_to_rgba(cv2.resize(im * V["mask"][..., None], V["size"], interpolation=cv2.INTER_AREA)) for im in _cloud(P, a, (S["rgb"], S["tint"]), rw, rh)[0])
+        tint[(tint == base).all(axis=2)] = 0
+        start = first + (last - first) * (layers - 1 - k) / max(layers - 1, 1)
+        key(f"l{k}", _cue(start, start + 0.08), opacity)
+        body.append(f'<g class="l{k}">' + sway(k, lo + (k + 0.5) * step) + image(base) + f'<g class="c-tint">{image(tint)}</g></g></g></g>')
+    lw, dot = V["lw"] / ss, V["dot"] / ss
+    if len(glyphs) == 2:
+        A, B = (_screen(g[3][0], cam) / ss + off for g in glyphs)
+        sa, sb = (amp * (d_f - 1.0 / g[2]) for g in glyphs)
+        n = (B - A) / max(float((B - A) @ (B - A)), 1e-9)
+        e = sa - (sb - sa) * float(A @ n)
+        key("xr", ((0, -1.0), (1, 1.0)), lambda v: f"transform:matrix({1 + v * (sb - sa) * n[0]:.5f},0,{v * (sb - sa) * n[1]:.5f},1,{v * e:.2f},0)", swing.format(-dur / 4))
+        key("yr", ((0, 0.3), (1, -0.3)), lambda v: f"transform:matrix(1,{v * (sb - sa) * n[0]:.5f},0,{1 + v * (sb - sa) * n[1]:.5f},0,{v * e:.2f})", swing.format(0))
+        length = float(np.linalg.norm(B - A)) + 40.0
+        a0, b0 = CUES["ray"]
+        key("c-ray", ((0, 1), (FADE[0], 1), (FADE[1], 0), (a0 - 0.004, 0), (a0, 1), (1, 1)), opacity)
+        key("d-ray", ((0, 0), (FADE[1], 0), (FADE[1] + 0.001, 1), (a0, 1), (b0, 0), (1, 0)), lambda v: f"stroke-dashoffset:{v * length:.1f}px")
+        key("h-ray", ((0, (0, 0)), (a0 - 0.004, (0, 0)), (a0, (0, 1)), (b0, (1, 1)), (b0 + 0.02, (1, 0)), (1, (1, 0))),
+            lambda v: f"transform:translate({v[0] * (B[0] - A[0]):.1f}px,{v[0] * (B[1] - A[1]):.1f}px);opacity:{v[1]:g}")
+        body.append(f'<g class="c-ray"><g class="xr"><g class="yr"><path class="d-ray" d="M{A[0]:.1f} {A[1]:.1f}L{B[0]:.1f} {B[1]:.1f}" fill="none" '
+                    f'stroke="{_hex(COL_EGO)}" stroke-width="{1.33 * lw:.2f}" stroke-dasharray="{length:.1f}"/><g class="h-ray" opacity="0">'
+                    f'<circle cx="{A[0]:.1f}" cy="{A[1]:.1f}" r="{dot + lw:.1f}" fill="#fff"/><circle cx="{A[0]:.1f}" cy="{A[1]:.1f}" r="{dot:.1f}" fill="{_hex(COL_EGO)}"/></g></g></g></g>')
+    marks = []
+    for name, col, z, (o, cs, tip) in glyphs:
+        p = [_screen(q, cam) for q in (o, *cs, 0.72 * cs[0] + 0.28 * cs[1], 0.28 * cs[0] + 0.72 * cs[1], tip)]
+        if all(q is not None for q in p):
+            marks.append((name, col, z, [q / ss for q in p]))
+    chips = _place([(name, col, _label(p[0], np.mean(p[1:5], axis=0), 19.0 * L["s"]), 1.0) for name, col, z, p in marks], L, F["chip"][0])
+    for (name, col, z, p), (x, y, w, h, *_) in zip(marks, chips):
+        c = _hex(col)
+        xy = [f"{q[0] + off[0]:.1f} {q[1] + off[1]:.1f}" for q in p]
+        cx, cy = p[0] + off
+        body.append(f'<g class="c-{name}">' + sway(name, 1.0 / z)
+                    + f'<path d="M{"L".join(xy[1:5])}Z" fill="{c}" fill-opacity=".12" stroke="{c}" stroke-width="{lw:.2f}" stroke-linejoin="round"/>'
+                    + f'<path d="{"".join(f"M{xy[0]}L{q}" for q in xy[1:5])}" fill="none" stroke="{c}" stroke-width="{lw:.2f}" stroke-linecap="round"/>'
+                    + f'<path d="M{"L".join(xy[5:8])}Z" fill="{c}"/>'
+                    + f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{dot + 0.75 * lw:.1f}" fill="#fff"/><circle cx="{cx:.1f}" cy="{cy:.1f}" r="{dot:.1f}" fill="{c}"/>'
+                    + _emit([("box", None, 1.0, x, y, w, h, col, False), ("txt", None, 1.0, x + w / 2, y + h / 2, name, "chip", (255, 255, 255), "mm")], F)
+                    + "</g></g></g>")
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {L["w"]} {L["h"]}" width="{L["w"]}" height="{L["h"]}">'
+            f"<style>svg{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif}}" + "".join(css)
+            + "@media (prefers-reduced-motion:reduce){*{animation:none!important}}</style>" + "".join(body) + _emit(items, F) + "</svg>")
+
+
+def render_animation(scene, exo, ego, q, regs, scores, uv_exo, uv_ego, out_path, width=1200, height=600, frames=96, fps=12, ss=2.0, still_path=None, background=None):
+    L = _layout(width, height)
+    s = L["s"]
+    F = dict(chip=(_font(max(8, int(round(21 * s))), True), 600), num=(_font(max(8, int(round(24 * s)))), 500),
+             step=(_font(max(8, int(round(23 * s)))), 500), tag=(_font(max(7, int(round(17 * s))), True), 600))
+    cards = {}
+    for key, im, uv, col, y in (("exo", exo, uv_exo, COL_EGO, L["m"]), ("ego", ego, uv_ego, COL_EXO, L["m"] + L["ch"] + L["gap"])):
+        rgb, mask, sc = _card(im, L["lw"], L["ch"], max(2, int(round(14 * s))))
+        ann, tags = _annotate(rgb, im.shape[:2], regs, q["cands"], scene["wearer"], max(1, int(round(2 * s)))) if key == "exo" else (None, [])
+        edge = 0.38 / 255.0 * cv2.subtract(mask, cv2.erode(mask, np.ones((3, 3), np.uint8)))[..., None]
+        framed = [None if a is None else np.dstack([(a * (1.0 - edge) + edge * np.array(COL_TEXT, np.float32) + 0.5).astype(np.uint8), mask]) for a in (rgb, ann)]
+        mx, my = float(uv[0]) * sc, float(uv[1]) * sc
+        inside = 0 <= mx < rgb.shape[1] and 0 <= my < rgb.shape[0] and mask[int(my), int(mx)] > 0
+        cards[key] = dict(rgba=framed[0], ann=framed[1], tags=tags, x=L["m"] + (L["lw"] - rgb.shape[1]) // 2, y=y, mark=(mx, my) if inside else None, mark_col=col)
+    items = _panel(cards, L, scene, scores, F)
+    V = _view(scene, L, ss)
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    if out.suffix.lower() == ".gif":
-        pil_frames = [Image.fromarray(fr).quantize(colors=128, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE) for fr in out_frames]
-        pil_frames[0].save(str(out), save_all=True, append_images=pil_frames[1:], duration=int(round(1000 / fps)), loop=0, optimize=True)
+    suffix = out.suffix.lower()
+    out_frames = []
+    for k in range(frames if suffix != ".svg" else int(bool(still_path))):
+        T = _timeline(k / max(frames, 1))
+        view, labels = _render_view(scene, V, T, k / max(frames, 1))
+        im = np.zeros((height, width, 4), np.float32)
+        im[L["vy"]:L["vy"] + L["vh"], L["vx"]:L["vx"] + L["vw"]] = view
+        _draw(im, items, T, F)
+        for x, y, w, h, txt, col, a in _place(labels, L, F["chip"][0]):
+            _chip(im, x, y, txt, F["chip"][0], col, a)
+        out_frames.append(im)
+    if still_path:
+        Path(still_path).parent.mkdir(parents=True, exist_ok=True)
+        Image.fromarray(_to_rgba(out_frames[0]) if background is None else _to_rgb(out_frames[0], background)).save(str(still_path))
+    ms = int(round(1000 / fps))
+    if suffix == ".svg":
+        out.write_text(_svg(scene, V, L, items, F, max(frames / fps, 12.0)), encoding="utf-8")
+    elif suffix in (".webp", ".png") and background is None:
+        ims = [Image.fromarray(_to_rgba(fr)) for fr in out_frames]
+        opts = dict(quality=82, method=4, minimize_size=True) if suffix == ".webp" else {}
+        ims[0].save(str(out), save_all=True, append_images=ims[1:], duration=ms, loop=0, **opts)
     else:
-        try:
-            import imageio.v2 as imageio
+        rgb_frames = [_to_rgb(fr, background or (255, 255, 255)) for fr in out_frames]
+        if suffix in (".webp", ".png"):
+            ims = [Image.fromarray(fr) for fr in rgb_frames]
+            ims[0].save(str(out), save_all=True, append_images=ims[1:], duration=ms, loop=0)
+        elif suffix == ".gif":
+            ims = [Image.fromarray(fr).quantize(colors=160, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE) for fr in rgb_frames]
+            ims[0].save(str(out), save_all=True, append_images=ims[1:], duration=ms, loop=0, optimize=True)
+        else:
+            try:
+                import imageio.v2 as imageio
 
-            imageio.mimsave(str(out), out_frames, fps=fps, macro_block_size=8)
-        except Exception:
-            wr = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*"mp4v"), float(fps), (width, height))
-            for fr in out_frames:
-                wr.write(cv2.cvtColor(fr, cv2.COLOR_RGB2BGR))
-            wr.release()
+                imageio.mimsave(str(out), rgb_frames, fps=fps, macro_block_size=8)
+            except Exception:
+                wr = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*"mp4v"), float(fps), (width, height))
+                for fr in rgb_frames:
+                    wr.write(cv2.cvtColor(fr, cv2.COLOR_RGB2BGR))
+                wr.release()
     return str(out)

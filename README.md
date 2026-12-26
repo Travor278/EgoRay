@@ -40,27 +40,27 @@
 
 ## Demo
 
-EgoRay lifts an exo–ego image pair into a shared 3D point cloud, estimates both camera poses, and casts the epipole ray from the exo camera through the predicted ego camera to rank candidate masks in 3D.
+EgoRay lifts an exo–ego image pair into a shared 3D point cloud, estimates both camera poses, and casts the epipole ray from the exo camera through the predicted ego camera to rank candidate masks in 3D. Each panel shows the two input views and the readout on the left (bar: score, lower is better; number: angular offset from the ego ray) and the reconstruction on the right, with the exo camera in blue, the ego camera in orange, the wearer in green and the other candidates in red.
 
 <p align="center">
-  <img src="assets/demo_egohumans.gif" width="96%" alt="EgoRay 3D demo on real humans (EgoHumans)">
+  <img src="assets/demo_egohumans.svg" width="100%" alt="EgoRay 3D demo on real humans (EgoHumans)">
   <br>
-  <sub>Real humans (EgoHumans, 12-view dense 3D): 0.07° epipole angular offset; wearer in green, other candidates marked with red dots.</sub>
+  <sub>Real humans (EgoHumans, 12-view dense 3D): the ego ray passes 0.07° from the wearer (#4); the next candidate is 5.8° away.</sub>
 </p>
 <p align="center">
-  <img src="assets/demo_indoor.gif" width="96%" alt="EgoRay 3D demo on indoor humans (FindEgo-1M)">
+  <img src="assets/demo_indoor.svg" width="100%" alt="EgoRay 3D demo on indoor humans (FindEgo-1M)">
   <br>
   <sub>Indoor multi-person scene (FindEgo-1M, 7-view dense 3D): 0.16° angular offset across 3 candidates.</sub>
 </p>
 <p align="center">
-  <img src="assets/demo_wild.gif" width="96%" alt="EgoRay 3D demo on wild animals (FindEgo-1M)">
+  <img src="assets/demo_robot.svg" width="100%" alt="EgoRay 3D demo on a real robot arm (DROID)">
   <br>
-  <sub>Beyond humans (FindEgo-1M wild animals, 12-view dense 3D): 3D depth resolves foreground occluder (#5) from the camera-carrying lion (#2) at 0.06° angular offset.</sub>
+  <sub>Beyond humans (DROID robot arm, 3-view dense 3D): the wrist camera is traced to arm #1 at 0.12°; the other candidates are 38° away.</sub>
 </p>
 <p align="center">
-  <img src="assets/demo_underwater.gif" width="96%" alt="EgoRay 3D demo beyond humans (underwater sea turtles)">
+  <img src="assets/demo_wild.svg" width="100%" alt="EgoRay 3D demo on wild animals (FindEgo-1M)">
   <br>
-  <sub>Beyond humans (FindEgo-1M underwater): camera-carrying sea turtle (#1) identified among 5 candidates at 0.07° angular offset.</sub>
+  <sub>Beyond humans (FindEgo-1M wild animals, 12-view dense 3D): the foreground lion (#5) is only 1.1° off the ray; 3D depth separates it from the camera-carrying lion (#2, 0.06°).</sub>
 </p>
 
 Run the interactive 3D viewer (`gr.Model3D` point cloud, camera frustums, and EgoRay epipole ray, modeled on VGGT-Ω's Gradio demo) or export `.glb` scenes and animations from the command line:
@@ -137,11 +137,11 @@ mv weights/egoray/ego_f_s0_lora.pt weights/egoray/lora.pt
 
 ## Usage
 
-**One pair.** Candidates come from an instance-id mask of the exo image (or a JSON list of boxes). Pass `--glb` to export an interactive 3D point cloud with camera frustums and the EgoRay epipole ray, or `--anim` to render a 3D walkthrough animation (`.gif` or `.mp4`):
+**One pair.** Candidates come from an instance-id mask of the exo image (or a JSON list of boxes). Pass `--glb` to export an interactive 3D point cloud with camera frustums and the EgoRay epipole ray, or `--anim` to render the animated 3D panel above (`.svg`, `.webp`, `.gif` or `.mp4`):
 
 ```bash
 python tools/demo.py --exo exo.jpg --ego ego.jpg --mask exo_instances.png \
-    --ckpt weights/vggt_omega_1b_512.pt --out demo.png --glb scene.glb --anim demo_3d.gif
+    --ckpt weights/vggt_omega_1b_512.pt --out demo.png --glb scene.glb --anim demo_3d.svg
 ```
 
 Add `--adapter weights/egoray/lora.pt` for EgoRay, and `--boxes boxes.json` instead of `--mask` for boxes. For an interactive browser demo with `gr.Model3D`, run `tools/demo_gradio.py`.
