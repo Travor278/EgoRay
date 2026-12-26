@@ -351,8 +351,7 @@ export class EgoRay3DViewer {
     const r = Math.max(m.orbit_r || 3.2, 2.0);
 
     if (preset === "default") {
-      const eye = new THREE.Vector3(m.init_eye[0] * 1.10, m.init_eye[1] * 1.10, m.init_eye[2] * 1.10);
-      this._startFlyTo(eye, new THREE.Vector3(0, 0, 0));
+      this._startFlyTo(new THREE.Vector3(...this.rawScene.home), new THREE.Vector3(0, 0, 0));
     } else if (preset === "exo") {
       const rayDir = ego.clone().sub(exo).normalize();
       const pos = exo.clone().addScaledVector(rayDir, -Math.max(0.45, r * 0.28)).add(new THREE.Vector3(0, r * 0.08, 0));
@@ -565,8 +564,7 @@ export class EgoRay3DViewer {
 
     this.controls.minDistance = Math.max(0.25, meta.orbit_r * 0.22);
     this.controls.maxDistance = Math.max(4.0, meta.orbit_r * 3.2);
-    const eye = meta.init_eye;
-    this.camera.position.set(eye[0] * 1.10, eye[1] * 1.10, eye[2] * 1.10);
+    this.camera.position.set(...entry.home);
     this.controls.target.set(0, 0, 0);
     this.controls.update();
     this._syncVisibility();

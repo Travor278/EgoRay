@@ -40,6 +40,12 @@ const lightbox = {
   sub: $("lightboxSub"),
   open(src, title, sub = "") {
     if (!this.el) return;
+    this.img.style.width = "";
+    this.img.onload = () => {
+      const w = this.img.naturalWidth, h = this.img.naturalHeight;
+      const s = Math.min(1.8, (0.92 * window.innerWidth) / w, (0.76 * window.innerHeight) / h);
+      this.img.style.width = `${Math.round(w * s)}px`;
+    };
     this.img.src = src;
     this.title.textContent = title || "";
     this.sub.textContent = sub || "";
@@ -1210,20 +1216,27 @@ function initBenchmarkTabs() {
 
 function initScrollSpy() {
   const links = Array.from(document.querySelectorAll("#navLinks .nav-link"));
-  const sections = links.map((a) => document.querySelector(a.getAttribute("href"))).filter(Boolean);
-  if (!sections.length) return;
-  const obs = new IntersectionObserver(
-    (entries) => {
-      for (const e of entries) {
-        if (e.isIntersecting) {
-          const id = "#" + e.target.id;
-          links.forEach((l) => l.classList.toggle("active", l.getAttribute("href") === id));
-        }
-      }
-    },
-    { rootMargin: "-25% 0px -65% 0px" }
-  );
-  sections.forEach((s) => obs.observe(s));
+  const sections = links.map((a) => document.querySelector(a.getAttribute("href")));
+  if (!sections.length || !sections.every(Boolean)) return;
+  let queued = false;
+  const update = () => {
+    queued = false;
+    const line = window.innerHeight * 0.35;
+    let k = 0;
+    sections.forEach((s, i) => {
+      if (s.getBoundingClientRect().top <= line) k = i;
+    });
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) k = sections.length - 1;
+    links.forEach((l, i) => l.classList.toggle("active", i === k));
+  };
+  const queue = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(update);
+  };
+  window.addEventListener("scroll", queue, { passive: true });
+  window.addEventListener("resize", queue);
+  update();
 }
 
 function initCopyBibtex() {

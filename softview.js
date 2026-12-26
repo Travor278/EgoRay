@@ -151,7 +151,7 @@ export class SoftCloudViewer {
       eye = [mid[0] + perp[0] * r * 0.96, mid[1] + r * 0.24, mid[2] + perp[2] * r * 0.96];
       look = mid;
     } else {
-      eye = m.init_eye.map((v) => v * 1.1);
+      eye = this.scene.home.slice();
       look = [0, 0, 0];
     }
     this.fly = { e0: this._eye(), t0: this.target.slice(), e1: eye, t1: look, start: this.t, dur: 0.7 };
@@ -189,7 +189,7 @@ export class SoftCloudViewer {
     this.fly = null;
     this.highlightedId = null;
     this._build();
-    this._setView(scene.meta.init_eye.map((v) => v * 1.1), [0, 0, 0]);
+    this._setView(scene.home.slice(), [0, 0, 0]);
 
     this.labelsEl.innerHTML = "";
     this.pins = [];

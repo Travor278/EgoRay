@@ -46,6 +46,10 @@ export const LOOK = {
   falloffStart: 0.42,
   falloffPct: 0.97,
   yStretch: 1.35,
+  camReach: 0.1,
+  camSpan: 0.54,
+  candSpan: 0.45,
+  zoomMin: 0.5,
 };
 
 const NEAR = 0.05;
@@ -57,6 +61,13 @@ const smooth = (a, b, x) => {
 
 export function decodeScene(meta, buf) {
   const n = meta.n_points;
+  const a = meta.exo_cam.origin, b = meta.ego_cam.origin;
+  const k = Math.min(1, (LOOK.camReach * Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])) / meta.cam_d);
+  for (const cam of [meta.exo_cam, meta.ego_cam]) {
+    const fit = (p) => p.map((v, i) => cam.origin[i] + (v - cam.origin[i]) * k);
+    cam.corners = cam.corners.map(fit);
+    cam.tip = fit(cam.tip);
+  }
   let pos;
   if (meta.pos_quant) {
     const q = new Int16Array(buf, meta.offsets.pos, n * 3);
@@ -157,7 +168,11 @@ export function cloudShape(scene) {
     alpha[i] = (1 - smooth(LOOK.sparseLo, LOOK.sparseHi, sparse[i])) * radial;
     wash[i] = (1 - smooth(LOOK.washLo, LOOK.washHi, sparse[i])) * radial;
   }
-  return { alpha, wash, size, sparse, cell };
+  const far = (list) => Math.max(...list.map((p) => Math.hypot(p[0], p[1], p[2])));
+  const span = Math.max(far([meta.exo_cam.origin, meta.ego_cam.origin]), LOOK.candSpan * far(meta.candidates.filter((c) => c.pos).map((c) => c.pos)));
+  const eye = meta.init_eye.map((v) => v * 1.1);
+  const zoom = Math.max(LOOK.zoomMin, Math.min(1, span / (LOOK.camSpan * Math.hypot(eye[0], eye[1], eye[2]))));
+  return { alpha, wash, size, sparse, cell, home: eye.map((v) => v * zoom) };
 }
 
 export function cloudColors(scene, tint = true) {
