@@ -3,7 +3,7 @@ import { OrbitControls } from "./vendor/three/addons/controls/OrbitControls.js";
 import { LineSegments2 } from "./vendor/three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "./vendor/three/addons/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "./vendor/three/addons/lines/LineMaterial.js";
-import { PALETTE, LOOK, cloudColors, loadCloud } from "./cloudfx.js?v=20261226a";
+import { PALETTE, LOOK, cloudColors, loadCloud } from "./cloudfx.js?v=20261226b";
 
 const hex = (s) => parseInt(s.slice(1), 16);
 const COL_EXO = hex(PALETTE.exo);
@@ -21,6 +21,7 @@ uniform vec2 uRange;
 uniform vec3 uFog;
 varying vec3 vColor;
 varying float vAlpha;
+varying float vSize;
 void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   float d = -mv.z;
@@ -28,15 +29,18 @@ void main() {
   gl_PointSize = uScale > 0.0 ? clamp(aSize * uScale / d, uRange.x, uRange.y) : 1.0;
   vColor = mix(aColor, vec3(1.0), clamp((d - uFog.x) * uFog.y, 0.0, uFog.z));
   vAlpha = aAlpha;
+  vSize = gl_PointSize;
 }`;
 
 const POINT_FRAG = `
 uniform float uOpaque;
+uniform float uCut;
 varying vec3 vColor;
 varying float vAlpha;
+varying float vSize;
 void main() {
   vec2 p = gl_PointCoord - 0.5;
-  if (dot(p, p) > 0.25) discard;
+  if (vAlpha < uCut || (vSize > 3.5 && dot(p, p) > 0.25)) discard;
   gl_FragColor = vec4(vColor, max(vAlpha, uOpaque));
 }`;
 
@@ -146,7 +150,6 @@ export class EgoRay3DViewer {
       tint: true,
       cameras: true,
       ray: true,
-      includeEgo: true,
       autoOrbit: true,
     };
     this.currentMeta = null;
@@ -325,7 +328,7 @@ export class EgoRay3DViewer {
     if (key === "autoOrbit") {
       this.controls.autoRotate = Boolean(value);
     }
-    if (key === "tint" || key === "includeEgo") {
+    if (key === "tint") {
       this._rebuildPointCloud();
     }
     this._syncVisibility();
@@ -574,11 +577,10 @@ export class EgoRay3DViewer {
     if (!this.rawScene || !this.sceneGroup) return;
     this._disposeCloud();
     const s = this.rawScene;
-    const { pos, view, cand, alpha, wash, size, n } = s;
+    const { pos, alpha, wash, size, n } = s;
     const rgb = cloudColors(s, this.state.tint);
     const lists = [[], [], []];
     for (let i = 0; i < n; i++) {
-      if (!this.state.includeEgo && view[i] !== 0) continue;
       const a = alpha[i];
       if (a < 0.04 && wash[i] < 0.04) continue;
       lists[a >= 0.97 ? 0 : a >= 0.04 ? 1 : 2].push(i);
@@ -622,13 +624,16 @@ export class EgoRay3DViewer {
     const alphaAttr = new THREE.BufferAttribute(a, 1);
     const nSolid = lists[0].length, nFaded = lists[1].length;
     const u = this.pointUniforms;
-    const solid = part(alphaAttr, 0, nSolid, {}, { ...u, uOpaque: { value: 1 } });
-    const faded = part(alphaAttr, nSolid, nFaded, { transparent: true, depthWrite: false }, { ...u, uOpaque: { value: 0 } });
+    const none = { value: 0 };
+    const solid = part(alphaAttr, 0, nSolid, {}, { ...u, uOpaque: { value: 1 }, uCut: none });
+    const veil = part(alphaAttr, nSolid, nFaded, { colorWrite: false }, { ...u, uOpaque: { value: 1 }, uCut: { value: LOOK.veilHides } });
+    veil.renderOrder = 1;
+    const faded = part(alphaAttr, nSolid, nFaded, { transparent: true, depthWrite: false }, { ...u, uOpaque: none, uCut: none });
     faded.renderOrder = 2;
-    const under = part(new THREE.BufferAttribute(w, 1), 0, m, {}, { uScale: { value: 0 }, uRange: u.uRange, uFog: u.uFog, uOpaque: { value: 0 } });
-    this.sceneGroup.add(solid, faded);
+    const under = part(new THREE.BufferAttribute(w, 1), 0, m, {}, { uScale: none, uRange: u.uRange, uFog: u.uFog, uOpaque: none, uCut: none });
+    this.sceneGroup.add(solid, veil, faded);
     this.washScene.add(under);
-    this.cloud = { objects: [solid, faded, under] };
+    this.cloud = { objects: [solid, veil, faded, under] };
   }
 
   _syncVisibility() {

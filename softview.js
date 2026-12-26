@@ -1,12 +1,10 @@
-import { PALETTE, LOOK, CloudRaster, loadCloud } from "./cloudfx.js?v=20261226a";
+import { PALETTE, LOOK, CloudRaster, loadCloud } from "./cloudfx.js?v=20261226b";
 
 const FOV = (44 * Math.PI) / 180;
 const NEAR = 0.05;
-const QUALITY = [
-  { dpr: 1.5, keep: 1 },
-  { dpr: 1.25, keep: 1 },
-  { dpr: 1, keep: 0.5 },
-];
+const DPR_MAX = 1.5;
+const DPR_STEP = 0.25;
+const SLOW_MS = 26;
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -29,7 +27,6 @@ export class SoftCloudViewer {
       tint: true,
       cameras: true,
       ray: true,
-      includeEgo: true,
       autoOrbit: true,
     };
     this.currentMeta = null;
@@ -42,7 +39,7 @@ export class SoftCloudViewer {
     this.sph = { r: 4, az: 0, el: 0.3 };
     this.dragging = false;
     this.t = 0;
-    this.quality = 0;
+    this.dprCap = DPR_MAX;
     this.ms = 0;
     this.frames = 0;
     this.slow = 0;
@@ -123,7 +120,7 @@ export class SoftCloudViewer {
 
   setOption(key, value) {
     this.state[key] = value;
-    if (key === "tint" || key === "includeEgo") this._build();
+    if (key === "tint") this._build();
     this.dirty = true;
   }
 
@@ -225,16 +222,12 @@ export class SoftCloudViewer {
 
   _build() {
     if (!this.scene) return;
-    this.raster.build(this.scene, {
-      tint: this.state.tint,
-      includeEgo: this.state.includeEgo,
-      keep: QUALITY[this.quality].keep,
-    });
+    this.raster.build(this.scene, { tint: this.state.tint });
     this.dirty = true;
   }
 
   _resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, QUALITY[this.quality].dpr);
+    const dpr = Math.min(window.devicePixelRatio || 1, this.dprCap);
     const cssW = Math.max(10, this.hostEl.clientWidth);
     const cssH = Math.max(10, this.hostEl.clientHeight);
     const B = this.raster.resize(cssW, cssH, dpr);
@@ -308,11 +301,11 @@ export class SoftCloudViewer {
     this.nextAt = now + this.ms * 1.5;
     this.frames++;
     if (this.frames <= 12) return;
-    if (this.ms > 24) this.slow++;
+    if (this.ms > SLOW_MS) this.slow++;
     if (this.frames < 32) return;
-    if (this.slow >= 14 && this.quality < QUALITY.length - 1) {
-      this.quality++;
-      this._build();
+    if (this.slow >= 14 && B.dpr > 1) {
+      this.dprCap = Math.max(1, B.dpr - DPR_STEP);
+      this.dirty = true;
     }
     this.frames = 0;
     this.slow = 0;

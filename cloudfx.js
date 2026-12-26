@@ -20,32 +20,29 @@ const NEIGH_Y = [-1, -1, -1, 0, 0, 1, 1, 1];
 
 export const LOOK = {
   refDist: 580,
-  fill: 1.3,
-  sizeMin: 1.2,
-  sizeMax: 2.2,
+  fill: 1.4,
+  sizeMin: 1.1,
+  sizeMax: 3.4,
   sparseLo: 2.4,
-  sparseHi: 4.6,
-  washLo: 2.8,
+  sparseHi: 3.4,
+  washLo: 3,
   washHi: 5.8,
   washCell: 3,
   washFill: 3,
   wash: 0.85,
   pointMinPx: 1.1,
-  pointMaxPx: 2.8,
+  pointMaxPx: 8,
   fog: 0.5,
   fogRange: 1.5,
   frustumPx: 1.3,
   rayPx: 1.6,
   hidden: 0.45,
+  veilHides: 0.5,
   planeFill: 0.08,
   tintWear: 0.5,
   tintOther: 0.42,
   wearRgb: [26, 151, 105],
   otherRgb: [204, 84, 75],
-  densityCells: 64,
-  falloffStart: 0.42,
-  falloffPct: 0.97,
-  yStretch: 1.35,
   camReach: 0.1,
   camSpan: 0.54,
   candSpan: 0.45,
@@ -68,111 +65,57 @@ export function decodeScene(meta, buf) {
     cam.corners = cam.corners.map(fit);
     cam.tip = fit(cam.tip);
   }
-  let pos;
-  if (meta.pos_quant) {
-    const q = new Int16Array(buf, meta.offsets.pos, n * 3);
-    const mn = meta.pos_quant.min, sc = meta.pos_quant.scale;
-    pos = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) {
-      const j = i * 3;
-      pos[j] = mn[0] + (q[j] + 32768) * sc[0];
-      pos[j + 1] = mn[1] + (q[j + 1] + 32768) * sc[1];
-      pos[j + 2] = mn[2] + (q[j + 2] + 32768) * sc[2];
-    }
-  } else {
-    pos = new Float32Array(buf.slice(meta.offsets.pos, meta.offsets.pos + n * 12));
+  const q = new Int16Array(buf, meta.offsets.pos, n * 3);
+  const mn = meta.pos_quant.min, sc = meta.pos_quant.scale;
+  const pos = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const j = i * 3;
+    pos[j] = mn[0] + (q[j] + 32768) * sc[0];
+    pos[j + 1] = mn[1] + (q[j + 1] + 32768) * sc[1];
+    pos[j + 2] = mn[2] + (q[j + 2] + 32768) * sc[2];
   }
+  const steps = new Float32Array(256);
+  for (let v = 0; v < 256; v++) steps[v] = meta.pitch_quant.min * Math.pow(2, v * meta.pitch_quant.step);
+  const pq = new Uint8Array(buf, meta.offsets.pitch, n);
+  const pitch = new Float32Array(n);
+  for (let i = 0; i < n; i++) pitch[i] = steps[pq[i]];
   return {
     meta,
     n,
     pos,
+    pitch,
     rgb: new Uint8Array(buf, meta.offsets.rgb, n * 3),
-    view: new Uint8Array(buf, meta.offsets.view, n),
-    cand: new Int16Array(buf.slice(meta.offsets.cand, meta.offsets.cand + n * 2)),
+    fade: new Uint8Array(buf, meta.offsets.fade, n),
+    cand: new Int8Array(buf, meta.offsets.cand, n),
   };
 }
 
 export function cloudShape(scene) {
-  const { pos, cand, n, meta } = scene;
-  const R = meta.orbit_r || 3;
-  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
-  for (let i = 0; i < n; i++) {
-    const j = i * 3;
-    const x = pos[j], y = pos[j + 1], z = pos[j + 2];
-    if (x < x0) x0 = x;
-    if (x > x1) x1 = x;
-    if (y < y0) y0 = y;
-    if (y > y1) y1 = y;
-    if (z < z0) z0 = z;
-    if (z > z1) z1 = z;
-  }
-  let h = R / LOOK.densityCells, nx, ny, nz;
-  for (;;) {
-    nx = Math.floor((x1 - x0) / h) + 3;
-    ny = Math.floor((y1 - y0) / h) + 3;
-    nz = Math.floor((z1 - z0) / h) + 3;
-    if (nx * ny * nz <= 6e6) break;
-    h *= 1.26;
-  }
-  const grid = new Uint16Array(nx * ny * nz);
-  const cell = new Int32Array(n);
-  for (let i = 0; i < n; i++) {
-    const j = i * 3;
-    const c = ((Math.floor((pos[j] - x0) / h) + 1) * ny + Math.floor((pos[j + 1] - y0) / h) + 1) * nz + Math.floor((pos[j + 2] - z0) / h) + 1;
-    cell[i] = c;
-    if (grid[c] < 65535) grid[c]++;
-  }
-  const sxy = ny * nz;
-  const near = [];
-  for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) near.push(a * sxy + b * nz + c);
-
-  const sy = LOOK.yStretch;
-  const a = meta.exo_cam.origin, b = meta.ray.end;
-  const ax = a[0], ay = a[1] * sy, az = a[2];
-  const bx = b[0] - ax, by = b[1] * sy - ay, bz = b[2] - az;
-  const bb = bx * bx + by * by + bz * bz || 1;
-  const dist = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const j = i * 3;
-    const px = pos[j] - ax, py = pos[j + 1] * sy - ay, pz = pos[j + 2] - az;
-    const t = Math.max(0, Math.min(1, (px * bx + py * by + pz * bz) / bb));
-    const dx = px - t * bx, dy = py - t * by, dz = pz - t * bz;
-    dist[i] = Math.sqrt(dx * dx + dy * dy + dz * dz);
-  }
-  const step = Math.max(1, Math.floor(n / 8192));
-  const sample = new Float32Array(Math.ceil(n / step));
-  for (let i = 0, k = 0; i < n; i += step, k++) sample[k] = dist[i];
-  sample.sort();
-  const r1 = sample[Math.min(sample.length - 1, Math.floor(sample.length * LOOK.falloffPct))] || R;
-  const r0 = r1 * LOOK.falloffStart;
-
-  const unit = R / LOOK.refDist;
+  const { cand, pitch, fade, n, meta } = scene;
+  const far = (list) => Math.max(...list.map((p) => Math.hypot(p[0], p[1], p[2])));
+  const span = Math.max(far([meta.exo_cam.origin, meta.ego_cam.origin]), LOOK.candSpan * far(meta.candidates.filter((c) => c.pos).map((c) => c.pos)));
+  const eye = meta.init_eye.map((v) => v * 1.1);
+  const zoom = Math.max(LOOK.zoomMin, Math.min(1, span / (LOOK.camSpan * Math.hypot(eye[0], eye[1], eye[2]))));
+  const unit = ((meta.orbit_r || 3) * zoom) / LOOK.refDist;
   const lo = LOOK.sizeMin * unit, hi = LOOK.sizeMax * unit;
   const alpha = new Float32Array(n);
   const wash = new Float32Array(n);
   const size = new Float32Array(n);
   const sparse = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    const c = cell[i];
-    let k = 0;
-    for (let m = 0; m < 27; m++) k += grid[c + near[m]];
-    const spacing = (3 * h) / Math.sqrt(k);
-    size[i] = Math.max(lo, Math.min(hi, spacing * LOOK.fill));
-    sparse[i] = spacing / unit;
+    const s = pitch[i] / unit;
+    const f = fade[i] / 255;
+    sparse[i] = s;
+    size[i] = Math.max(lo, Math.min(hi, pitch[i] * LOOK.fill));
     if (cand[i] >= 0) {
       alpha[i] = 1;
       wash[i] = 1;
-      continue;
+    } else {
+      alpha[i] = (1 - smooth(LOOK.sparseLo, LOOK.sparseHi, s)) * f;
+      wash[i] = (1 - smooth(LOOK.washLo, LOOK.washHi, s)) * f;
     }
-    const radial = 1 - smooth(r0, r1, dist[i]);
-    alpha[i] = (1 - smooth(LOOK.sparseLo, LOOK.sparseHi, sparse[i])) * radial;
-    wash[i] = (1 - smooth(LOOK.washLo, LOOK.washHi, sparse[i])) * radial;
   }
-  const far = (list) => Math.max(...list.map((p) => Math.hypot(p[0], p[1], p[2])));
-  const span = Math.max(far([meta.exo_cam.origin, meta.ego_cam.origin]), LOOK.candSpan * far(meta.candidates.filter((c) => c.pos).map((c) => c.pos)));
-  const eye = meta.init_eye.map((v) => v * 1.1);
-  const zoom = Math.max(LOOK.zoomMin, Math.min(1, span / (LOOK.camSpan * Math.hypot(eye[0], eye[1], eye[2]))));
-  return { alpha, wash, size, sparse, cell, home: eye.map((v) => v * zoom) };
+  return { alpha, wash, size, sparse, home: eye.map((v) => v * zoom) };
 }
 
 export function cloudColors(scene, tint = true) {
@@ -197,13 +140,14 @@ export function cloudColors(scene, tint = true) {
   return out;
 }
 
+const VER = new URL(import.meta.url).search;
 const clouds = new Map();
 
 export function loadCloud(tag) {
   let p = clouds.get(tag);
   if (!p) {
     p = (async () => {
-      const [m, b] = await Promise.all([fetch(`./assets/scenes/${tag}.json`), fetch(`./assets/scenes/${tag}.bin`)]);
+      const [m, b] = await Promise.all([fetch(`./assets/scenes/${tag}.json${VER}`), fetch(`./assets/scenes/${tag}.bin${VER}`)]);
       if (!m.ok || !b.ok) throw new Error("Failed to fetch 3D scene");
       const scene = decodeScene(await m.json(), await b.arrayBuffer());
       return Object.assign(scene, cloudShape(scene));
@@ -220,10 +164,10 @@ const DISCS = (() => {
     const o = [];
     const s = -((n - 1) >> 1);
     const c = s + (n - 1) / 2;
-    const r2 = n === 3 ? 1 : (n / 2) * (n / 2) + 0.3;
+    const r2 = (n / 2) * (n / 2) + 0.3;
     for (let y = s; y < s + n; y++) {
       for (let x = s; x < s + n; x++) {
-        if (n < 3 || (x - c) * (x - c) + (y - c) * (y - c) <= r2) o.push(x, y);
+        if (n < 4 || (x - c) * (x - c) + (y - c) * (y - c) <= r2) o.push(x, y);
       }
     }
     out.push(Int8Array.from(o));
@@ -235,14 +179,16 @@ export class CloudRaster {
   constructor() {
     this.layer = document.createElement("canvas");
     this.layerCtx = this.layer.getContext("2d");
+    this.veil = document.createElement("canvas");
+    this.veilCtx = this.veil.getContext("2d");
     this.wash = document.createElement("canvas");
     this.washCtx = this.wash.getContext("2d");
     this.buf = null;
     this.draw = null;
   }
 
-  build(scene, { tint = true, includeEgo = true, keep = 1, filter = null, fade = 0 } = {}) {
-    const { pos, view, cand, alpha, wash, size, sparse, cell, n } = scene;
+  build(scene, { tint = true, filter = null, fade = 0 } = {}) {
+    const { pos, cand, alpha, wash, size, sparse, n } = scene;
     const rgb = cloudColors(scene, tint);
     if (fade > 0) {
       for (let i = 0; i < n; i++) {
@@ -254,17 +200,10 @@ export class CloudRaster {
       }
     }
     const lists = [[], [], []];
-    let acc = 0;
     for (let i = 0; i < n; i++) {
-      if (!includeEgo && view[i] !== 0) continue;
       const a = alpha[i];
       if (a < 0.04 && wash[i] < 0.04) continue;
       if (filter && !filter(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2])) continue;
-      if (keep < 1 && cand[i] < 0) {
-        acc += keep;
-        if (acc < 1) continue;
-        acc -= 1;
-      }
       lists[a >= 0.97 ? 0 : a >= 0.04 ? 1 : 2].push(i);
     }
     const m = lists[0].length + lists[1].length + lists[2].length;
@@ -275,7 +214,6 @@ export class CloudRaster {
     const sz = new Float32Array(m);
     let k = 0;
     for (const list of lists) {
-      list.sort((p, q) => cell[p] - cell[q]);
       for (const i of list) {
         const i3 = i * 3, k3 = k * 3;
         dp[k3] = pos[i3];
@@ -306,26 +244,33 @@ export class CloudRaster {
     if (B && B.pw === pw && B.ph === ph) return B;
     this.layer.width = pw;
     this.layer.height = ph;
+    this.veil.width = pw;
+    this.veil.height = ph;
     const img = this.layerCtx.createImageData(pw, ph);
+    const vimg = this.veilCtx.createImageData(pw, ph);
     const ws = Math.max(2, Math.round(LOOK.washCell * dpr));
     const ww = Math.ceil(pw / ws), wh = Math.ceil(ph / ws);
     this.wash.width = ww;
     this.wash.height = wh;
     const wimg = this.washCtx.createImageData(ww, wh);
     this.buf = {
-      pw, ph, cssW, cssH, dpr, img,
+      pw, ph, cssW, cssH, dpr, img, vimg,
+      discs: DISCS.map((o) => Int32Array.from({ length: o.length >> 1 }, (_, j) => o[j * 2 + 1] * pw + o[j * 2])),
       px: new Int32Array(img.data.buffer),
       z: new Float32Array(pw * ph),
+      vpx: new Int32Array(vimg.data.buffer),
+      vz: new Float32Array(pw * ph),
       ws, ww, wh, wimg,
       wpx: new Int32Array(wimg.data.buffer),
       wz: new Float32Array(ww * wh),
       wacc: new Int32Array(ww * wh * 5),
+      wocc: new Uint8Array(ww * wh),
     };
     return this.buf;
   }
 
   render(cam, eyeDist, R) {
-    const { pw, ph, dpr, px, z, ws, ww, wpx, wz, wacc } = this.buf;
+    const { pw, ph, dpr, px, z, vpx, vz, ws, ww, wpx, wz, wacc, wocc, discs } = this.buf;
     const { pos, col, al, wl, sz, solid, splat, count, wc, wd, wk, wa } = this.draw;
     const fx = cam.f[0], fy = cam.f[1], fz = cam.f[2];
     const rx = cam.r[0], ry = cam.r[1], rz = cam.r[2];
@@ -340,6 +285,8 @@ export class CloudRaster {
     let wn = 0;
     px.fill(0);
     z.fill(1e9);
+    vpx.fill(0);
+    vz.fill(1e9);
     wz.fill(1e9);
     for (let i = 0; i < count; i++) {
       const i3 = i * 3;
@@ -401,10 +348,10 @@ export class CloudRaster {
             px[idx] = c;
           }
         } else {
-          const o = DISCS[n];
+          const o = discs[n];
           const len = o.length;
-          for (let j = 0; j < len; j += 2) {
-            const idx = base + o[j + 1] * pw + o[j];
+          for (let j = 0; j < len; j++) {
+            const idx = base + o[j];
             if (zz < z[idx]) {
               z[idx] = zz;
               px[idx] = c;
@@ -412,22 +359,14 @@ export class CloudRaster {
           }
         }
       } else {
-        const o = DISCS[n];
+        const o = discs[n];
         const len = o.length;
-        const av = al[i], ia = 255 - av;
-        const cr = c & 255, cg = (c >> 8) & 255, cb = (c >> 16) & 255;
-        for (let j = 0; j < len; j += 2) {
-          const idx = base + o[j + 1] * pw + o[j];
-          if (zz >= z[idx]) continue;
-          const d = px[idx];
-          const da = d >>> 24;
-          if (da === 0) {
-            px[idx] = (av << 24) | (c & 0xffffff);
-          } else {
-            const r = (cr * av + (d & 255) * ia) >> 8;
-            const g = (cg * av + ((d >> 8) & 255) * ia) >> 8;
-            const b = (cb * av + ((d >> 16) & 255) * ia) >> 8;
-            px[idx] = ((da + (((255 - da) * av) >> 8)) << 24) | (b << 16) | (g << 8) | r;
+        const v = (al[i] << 24) | (c & 0xffffff);
+        for (let j = 0; j < len; j++) {
+          const idx = base + o[j];
+          if (zz < vz[idx] && zz < z[idx]) {
+            vz[idx] = zz;
+            vpx[idx] = v;
           }
         }
       }
@@ -450,8 +389,10 @@ export class CloudRaster {
       const sa = wacc[j + 3];
       if (sa === 0) {
         wpx[ci] = 0;
+        wocc[ci] = 0;
         continue;
       }
+      wocc[ci] = 1;
       wpx[ci] = (((sa / wacc[j + 4]) | 0) << 24) | (((wacc[j + 2] / sa) | 0) << 16) | (((wacc[j + 1] / sa) | 0) << 8) | ((wacc[j] / sa) | 0);
     }
     const need = LOOK.washFill;
@@ -461,8 +402,11 @@ export class CloudRaster {
       for (let y = 1; y < wh - 1; y++) {
         for (let x = 1; x < ww - 1; x++) {
           const ci = y * ww + x;
-          if (wacc[ci * 5 + 3] !== 0) continue;
-          let r = 0, g = 0, b = 0, sa = 0, sn = 0, occ = 0;
+          if (wocc[ci] !== 0) continue;
+          const up = ci - ww, dn = ci + ww;
+          const occ = wocc[up - 1] + wocc[up] + wocc[up + 1] + wocc[ci - 1] + wocc[ci + 1] + wocc[dn - 1] + wocc[dn] + wocc[dn + 1];
+          if (occ < need) continue;
+          let r = 0, g = 0, b = 0, sa = 0, sn = 0;
           for (let k = 0; k < 8; k++) {
             const j = (ci + NEIGH_Y[k] * ww + NEIGH_X[k]) * 5;
             const a = wacc[j + 3];
@@ -472,15 +416,14 @@ export class CloudRaster {
             b += wacc[j + 2];
             sa += a;
             sn += wacc[j + 4];
-            occ++;
           }
-          if (occ < need) continue;
           const cover = occ >= span ? 1 : (occ - need + 1) / (span - need + 1);
           wpx[ci] = (((sa / sn) * cover) << 24) | (((b / sa) | 0) << 16) | (((g / sa) | 0) << 8) | ((r / sa) | 0);
         }
       }
     }
     this.layerCtx.putImageData(this.buf.img, 0, 0);
+    this.veilCtx.putImageData(this.buf.vimg, 0, 0);
     this.washCtx.putImageData(this.buf.wimg, 0, 0);
   }
 
@@ -490,17 +433,19 @@ export class CloudRaster {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (LOOK.wash > 0) {
       ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "high";
+      ctx.imageSmoothingQuality = "low";
       ctx.globalAlpha = LOOK.wash;
       ctx.drawImage(this.wash, 0, 0, B.ww * B.ws, B.wh * B.ws);
       ctx.globalAlpha = 1;
     }
     ctx.drawImage(this.layer, 0, 0);
+    ctx.drawImage(this.veil, 0, 0);
     ctx.restore();
   }
 
   hidden(x, y, depth, slack) {
-    const { pw, ph, dpr, z } = this.buf;
+    const { pw, ph, dpr, z, vz, vpx } = this.buf;
+    const strong = LOOK.veilHides * 255;
     const cx = (x * dpr) | 0, cy = (y * dpr) | 0;
     const w = dpr > 1.4 ? 3 : 2;
     if (cx < w || cx >= pw - w || cy < w || cy >= ph - w) return false;
@@ -510,6 +455,8 @@ export class CloudRaster {
       for (let ox = -w; ox <= w; ox++) {
         const v = z[row + ox];
         if (v < zm) zm = v;
+        const t = vz[row + ox];
+        if (t < zm && vpx[row + ox] >>> 24 >= strong) zm = t;
       }
     }
     return depth > zm * 1.01 + slack;

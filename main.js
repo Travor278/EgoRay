@@ -1,4 +1,4 @@
-import { PALETTE, LOOK, CloudRaster, loadCloud } from "./cloudfx.js?v=20261226a";
+import { PALETTE, LOOK, CloudRaster, loadCloud } from "./cloudfx.js?v=20261226b";
 
 const DEFAULT_SCENES = [
   { tag: "egohumans", title: "Real Humans · Outdoor Tagging", short: "Real Humans", badge: "Real · L2", isReal: true },
@@ -281,7 +281,7 @@ function createActBPointCloud(canvas) {
   let nextAt = 0;
   let lastKey = "";
   loadCloud("egohumans").then((scene) => {
-    raster.build(scene, { keep: 0.6, fade: 0.34, filter: (x, y, z) => y <= 1.45 && z >= -2.3 && z <= 2.6 });
+    raster.build(scene, { fade: 0.34, filter: (x, y, z) => y <= 1.45 && z >= -2.3 && z <= 2.6 });
     meta = scene.meta;
   }).catch(() => {});
 
