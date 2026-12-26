@@ -3,66 +3,123 @@ import { OrbitControls } from "./vendor/three/addons/controls/OrbitControls.js";
 import { LineSegments2 } from "./vendor/three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "./vendor/three/addons/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "./vendor/three/addons/lines/LineMaterial.js";
+import { PALETTE, LOOK, cloudColors, loadCloud } from "./cloudfx.js?v=20261226a";
 
-const COL_EXO = 0x0284c7;
-const COL_EGO = 0xd97706;
-const COL_RAY = 0xf59e0b;
-const COL_WEARER = 0x059669;
-const COL_OTHER = 0xdc2626;
-const COL_INSPECT = 0xf43f5e;
-const RGB_WEARER = [16, 185, 129];
-const RGB_OTHER = [239, 68, 68];
+const hex = (s) => parseInt(s.slice(1), 16);
+const COL_EXO = hex(PALETTE.exo);
+const COL_EGO = hex(PALETTE.ego);
+const COL_WEARER = hex(PALETTE.wear);
+const COL_OTHER = hex(PALETTE.other);
+const FOV = 44;
 
-function makeCircleSpriteTexture() {
-  const size = 64;
-  const c = document.createElement("canvas");
-  c.width = size;
-  c.height = size;
-  const ctx = c.getContext("2d");
-  const r = size * 0.5;
-  const grad = ctx.createRadialGradient(r, r, r * 0.14, r, r, r);
-  grad.addColorStop(0.0, "rgba(255,255,255,1.0)");
-  grad.addColorStop(0.75, "rgba(255,255,255,1.0)");
-  grad.addColorStop(0.92, "rgba(255,255,255,0.45)");
-  grad.addColorStop(1.0, "rgba(255,255,255,0.0)");
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.arc(r, r, r, 0, Math.PI * 2);
-  ctx.fill();
-  const tex = new THREE.CanvasTexture(c);
-  tex.needsUpdate = true;
-  return tex;
-}
+const POINT_VERT = `
+attribute vec3 aColor;
+attribute float aAlpha;
+attribute float aSize;
+uniform float uScale;
+uniform vec2 uRange;
+uniform vec3 uFog;
+varying vec3 vColor;
+varying float vAlpha;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  float d = -mv.z;
+  gl_Position = projectionMatrix * mv;
+  gl_PointSize = uScale > 0.0 ? clamp(aSize * uScale / d, uRange.x, uRange.y) : 1.0;
+  vColor = mix(aColor, vec3(1.0), clamp((d - uFog.x) * uFog.y, 0.0, uFog.z));
+  vAlpha = aAlpha;
+}`;
 
-// Marker sprite: filled dot with a white rim, or a hollow ring.
-function makeMarkerTexture(fill, ring = false) {
+const POINT_FRAG = `
+uniform float uOpaque;
+varying vec3 vColor;
+varying float vAlpha;
+void main() {
+  vec2 p = gl_PointCoord - 0.5;
+  if (dot(p, p) > 0.25) discard;
+  gl_FragColor = vec4(vColor, max(vAlpha, uOpaque));
+}`;
+
+const WASH_VERT = `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = vec4(position.xy, 0.0, 1.0);
+}`;
+
+const WASH_FRAG = `
+uniform sampler2D uTex;
+uniform float uOpacity;
+varying vec2 vUv;
+void main() {
+  vec4 t = texture2D(uTex, vUv);
+  gl_FragColor = vec4(t.rgb, t.a * uOpacity);
+}`;
+
+const FILL_FRAG = `
+uniform sampler2D uTex;
+uniform vec2 uTexel;
+uniform float uNeed;
+varying vec2 vUv;
+void main() {
+  vec4 t = texture2D(uTex, vUv);
+  if (t.a > 0.0) {
+    gl_FragColor = t;
+    return;
+  }
+  vec3 sum = vec3(0.0);
+  float sa = 0.0;
+  float occ = 0.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec4 s = texture2D(uTex, vUv + vec2(float(x), float(y)) * uTexel);
+      if (s.a > 0.0) {
+        sum += s.rgb * s.a;
+        sa += s.a;
+        occ += 1.0;
+      }
+    }
+  }
+  if (occ < uNeed) {
+    gl_FragColor = vec4(1.0, 1.0, 1.0, 0.0);
+    return;
+  }
+  gl_FragColor = vec4(sum / sa, (sa / occ) * clamp((occ - uNeed + 1.0) / 3.0, 0.0, 1.0));
+}`;
+
+function makeMarkerTexture(fill, ring = 0) {
   const size = 128;
   const c = document.createElement("canvas");
   c.width = size;
   c.height = size;
   const ctx = c.getContext("2d");
   const r = size * 0.5;
-  ctx.beginPath();
   if (ring) {
-    ctx.arc(r, r, r * 0.8, 0, Math.PI * 2);
-    ctx.lineWidth = size * 0.1;
+    ctx.beginPath();
+    ctx.arc(r, r, r * 0.84, 0, Math.PI * 2);
+    ctx.lineWidth = r * ring * 2.3;
+    ctx.strokeStyle = "#ffffff";
+    ctx.stroke();
+    ctx.lineWidth = r * ring;
     ctx.strokeStyle = fill;
     ctx.stroke();
   } else {
-    ctx.arc(r, r, r * 0.82, 0, Math.PI * 2);
+    ctx.beginPath();
+    ctx.arc(r, r, r * 0.96, 0, Math.PI * 2);
     ctx.fillStyle = "#ffffff";
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(r, r, r * 0.6, 0, Math.PI * 2);
+    ctx.arc(r, r, r * 0.64, 0, Math.PI * 2);
     ctx.fillStyle = fill;
     ctx.fill();
   }
   const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
 }
 
-function makeMarker(pos, tex, sizePx, opacity = 1.0) {
+function makeMarker(pos, tex, sizePx) {
   const geom = new THREE.BufferGeometry();
   geom.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   const mat = new THREE.PointsMaterial({
@@ -70,7 +127,6 @@ function makeMarker(pos, tex, sizePx, opacity = 1.0) {
     sizeAttenuation: false,
     map: tex,
     transparent: true,
-    opacity,
     depthTest: false,
     depthWrite: false,
   });
@@ -85,7 +141,6 @@ export class EgoRay3DViewer {
     this.labelsEl = labelsEl;
     this.statusEl = statusEl;
     this.onPinSelect = onPinSelect;
-    this.cache = new Map();
     this.state = {
       redDots: true,
       tint: true,
@@ -93,32 +148,65 @@ export class EgoRay3DViewer {
       ray: true,
       includeEgo: true,
       autoOrbit: true,
-      pointSize: 3.6,
     };
     this.currentMeta = null;
     this.rawScene = null;
     this.sceneGroup = null;
     this.gridObj = null;
-    this.pointsObj = null;
+    this.cloud = null;
     this.camGroup = null;
     this.rayGroup = null;
     this.otherDotsGroup = null;
     this.wearerGroup = null;
-    this.wearerPulse = null;
-    this.rayPulse = null;
-    this.rayPulse2 = null;
     this.inspectGroup = null;
     this.highlightedId = null;
     this.lineMats = new Set();
     this.pins = [];
     this.loadSeq = 0;
     this._fly = null;
+    this._textures = [];
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(44, 1, 0.02, 400);
+    this.backScene = new THREE.Scene();
+    this.washScene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(FOV, 1, 0.02, 400);
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setClearColor(0xffffff, 0);
+    this.renderer.autoClear = false;
     this.hostEl.appendChild(this.renderer.domElement);
+
+    this.washRT = new THREE.WebGLRenderTarget(4, 4, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: true });
+    this.fillRT = new THREE.WebGLRenderTarget(4, 4, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+    this.fillScene = new THREE.Scene();
+    this.fillQuad = new THREE.Mesh(
+      new THREE.PlaneGeometry(2, 2),
+      new THREE.ShaderMaterial({
+        uniforms: { uTex: { value: this.washRT.texture }, uTexel: { value: new THREE.Vector2(1, 1) }, uNeed: { value: LOOK.washFill } },
+        vertexShader: WASH_VERT,
+        fragmentShader: FILL_FRAG,
+        depthTest: false,
+        depthWrite: false,
+      })
+    );
+    this.fillQuad.frustumCulled = false;
+    this.fillScene.add(this.fillQuad);
+    this.fog = new THREE.Vector3(0, 0, LOOK.fog);
+    this.pointUniforms = { uScale: { value: 1 }, uRange: { value: new THREE.Vector2(1, 4) }, uFog: { value: this.fog } };
+    this.washQuad = new THREE.Mesh(
+      new THREE.PlaneGeometry(2, 2),
+      new THREE.ShaderMaterial({
+        uniforms: { uTex: { value: this.fillRT.texture }, uOpacity: { value: LOOK.wash } },
+        vertexShader: WASH_VERT,
+        fragmentShader: WASH_FRAG,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+      })
+    );
+    this.washQuad.frustumCulled = false;
+    this.washQuad.renderOrder = 5;
+    this.backScene.add(this.washQuad);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -134,6 +222,10 @@ export class EgoRay3DViewer {
     this.controls.addEventListener("end", () => {
       this._userInteracting = false;
     });
+    this.labelsEl.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      this.renderer.domElement.dispatchEvent(new WheelEvent("wheel", e));
+    }, { passive: false });
 
     this._onResize = () => this.resize();
     window.addEventListener("resize", this._onResize);
@@ -159,34 +251,51 @@ export class EgoRay3DViewer {
   resize() {
     const w = Math.max(10, this.hostEl.clientWidth);
     const h = Math.max(10, this.hostEl.clientHeight);
+    const pr = this.renderer.getPixelRatio();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, true);
+    const ww = Math.ceil(w / LOOK.washCell), wh = Math.ceil(h / LOOK.washCell);
+    this.washRT.setSize(ww, wh);
+    this.fillRT.setSize(ww, wh);
+    this.fillQuad.material.uniforms.uTexel.value.set(1 / ww, 1 / wh);
+    this.pointUniforms.uScale.value = ((h * 0.5) / Math.tan((FOV * Math.PI) / 360)) * pr;
+    this.pointUniforms.uRange.value.set(LOOK.pointMinPx * pr, LOOK.pointMaxPx * pr);
     for (const m of this.lineMats) m.resolution.set(w, h);
   }
 
-  // Screen-space lines: constant pixel width at any zoom, plus a faint copy that shows through the cloud.
-  _lines(positions, color, width, opacity = 1.0, xray = 0.32) {
+  _lines(positions, color, width, opacity = 1.0, xray = LOOK.hidden, dash = 0, lift = 0) {
     const g = new THREE.Group();
     const geom = new LineSegmentsGeometry().setPositions(positions);
     const w = Math.max(10, this.hostEl.clientWidth);
     const h = Math.max(10, this.hostEl.clientHeight);
-    const solid = new LineMaterial({ color, linewidth: width, transparent: opacity < 1, opacity });
+    const extra = dash ? { dashed: true, dashSize: dash, gapSize: dash * 0.8 } : {};
+    const solid = new LineMaterial({ color, linewidth: width, transparent: true, opacity, depthWrite: false, ...extra });
     solid.resolution.set(w, h);
     this.lineMats.add(solid);
-    g.add(new LineSegments2(geom, solid));
+    const main = new LineSegments2(geom, solid);
+    if (dash) main.computeLineDistances();
+    main.renderOrder = 8 + lift;
+    g.add(main);
     if (xray > 0) {
-      const ghost = new LineMaterial({ color, linewidth: width, transparent: true, opacity: xray, depthTest: false, depthWrite: false });
+      const ghost = new LineMaterial({ color, linewidth: width, transparent: true, opacity: xray * opacity, depthTest: false, depthWrite: false, ...extra });
       ghost.resolution.set(w, h);
       this.lineMats.add(ghost);
       const l = new LineSegments2(geom, ghost);
-      l.renderOrder = 10;
+      if (dash) l.computeLineDistances();
+      l.renderOrder = 10 + lift;
       g.add(l);
     }
     return g;
   }
 
-  _frustum(camSpec, color) {
+  _marker(pos, fill, sizePx, ring = 0) {
+    const tex = makeMarkerTexture(fill, ring);
+    this._textures.push(tex);
+    return makeMarker(pos, tex, sizePx);
+  }
+
+  _frustum(camSpec, color, fill) {
     const o = camSpec.origin;
     const cs = camSpec.corners;
     const tip = camSpec.tip;
@@ -196,19 +305,18 @@ export class EgoRay3DViewer {
       cs[0], cs[1], cs[1], cs[2], cs[2], cs[3], cs[3], cs[0],
       mid, tip,
     ];
-    const g = this._lines(segs.flat(), color, 1.6, 1.0, 0.3);
-
+    const g = this._lines(segs.flat(), color, LOOK.frustumPx);
     const planeGeom = new THREE.BufferGeometry();
     planeGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array([
       ...cs[0], ...cs[1], ...cs[2],
       ...cs[0], ...cs[2], ...cs[3],
     ]), 3));
-    g.add(new THREE.Mesh(planeGeom, new THREE.MeshBasicMaterial({
-      color, transparent: true, opacity: 0.1, side: THREE.DoubleSide, depthWrite: false,
-    })));
-    const tex = makeMarkerTexture(color === COL_EXO ? "#0284c7" : "#d97706");
-    this._textures.push(tex);
-    g.add(makeMarker(o, tex, 11));
+    const plane = new THREE.Mesh(planeGeom, new THREE.MeshBasicMaterial({
+      color, transparent: true, opacity: LOOK.planeFill, side: THREE.DoubleSide, depthTest: false, depthWrite: false,
+    }));
+    plane.renderOrder = 9;
+    g.add(plane);
+    g.add(this._marker(o, fill, 8.4));
     return g;
   }
 
@@ -216,9 +324,6 @@ export class EgoRay3DViewer {
     this.state[key] = value;
     if (key === "autoOrbit") {
       this.controls.autoRotate = Boolean(value);
-    }
-    if (key === "pointSize" && this.pointsObj) {
-      this.pointsObj.material.size = Number(value) * 1.24;
     }
     if (key === "tint" || key === "includeEgo") {
       this._rebuildPointCloud();
@@ -278,6 +383,7 @@ export class EgoRay3DViewer {
         if (o.geometry) o.geometry.dispose();
         if (o.material) {
           this.lineMats.delete(o.material);
+          if (o.material.map) o.material.map.dispose();
           o.material.dispose();
         }
       });
@@ -290,11 +396,9 @@ export class EgoRay3DViewer {
     if (candId === null || !this.currentMeta || !this.sceneGroup) return;
     const c = (this.currentMeta.candidates || []).find((x) => x.id === candId && x.pos);
     if (!c) return;
-    const col = c.is_wearer ? COL_WEARER : COL_INSPECT;
-    const grp = this._lines([...this.currentMeta.exo_cam.origin, ...c.pos], col, 1.4, 0.9, 0.5);
-    const tex = makeMarkerTexture(c.is_wearer ? "#10b981" : "#f43f5e", true);
-    this._textures.push(tex);
-    grp.add(makeMarker(c.pos, tex, 30));
+    const R = this.currentMeta.orbit_r || 3;
+    const grp = this._lines([...this.currentMeta.exo_cam.origin, ...c.pos], c.is_wearer ? COL_WEARER : COL_OTHER, 1.2, 0.95, 0.6, R * 0.03);
+    grp.add(makeMarker(c.pos, makeMarkerTexture(c.is_wearer ? PALETTE.wear : PALETTE.other, 0.1), 31));
     this.inspectGroup = grp;
     this.sceneGroup.add(grp);
   }
@@ -305,37 +409,7 @@ export class EgoRay3DViewer {
     this.statusEl.classList.remove("hidden");
 
     try {
-      let entry = this.cache.get(tag);
-      if (!entry) {
-        const [metaRes, binRes] = await Promise.all([
-          fetch(`./assets/scenes/${tag}.json`),
-          fetch(`./assets/scenes/${tag}.bin`),
-        ]);
-        if (!metaRes.ok || !binRes.ok) throw new Error("Failed to fetch 3D scene");
-        const meta = await metaRes.json();
-        const buf = await binRes.arrayBuffer();
-        const n = meta.n_points;
-        let pos;
-        if (meta.pos_quant) {
-          const qpos = new Int16Array(buf, meta.offsets.pos, n * 3);
-          pos = new Float32Array(n * 3);
-          const mn = meta.pos_quant.min;
-          const sc = meta.pos_quant.scale;
-          for (let i = 0; i < n; i++) {
-            const j = i * 3;
-            pos[j] = mn[0] + (qpos[j] + 32768) * sc[0];
-            pos[j + 1] = mn[1] + (qpos[j + 1] + 32768) * sc[1];
-            pos[j + 2] = mn[2] + (qpos[j + 2] + 32768) * sc[2];
-          }
-        } else {
-          pos = new Float32Array(buf, meta.offsets.pos, n * 3);
-        }
-        const rgb = new Uint8Array(buf, meta.offsets.rgb, n * 3);
-        const view = new Uint8Array(buf, meta.offsets.view, n);
-        const cand = new Int16Array(buf, meta.offsets.cand, n);
-        entry = { meta, pos, rgb, view, cand };
-        this.cache.set(tag, entry);
-      }
+      const entry = await loadCloud(tag);
       if (token !== this.loadSeq) return null;
       this._mountScene(entry);
       this.statusEl.classList.add("hidden");
@@ -348,9 +422,26 @@ export class EgoRay3DViewer {
     }
   }
 
+  _disposeCloud() {
+    if (!this.cloud) return;
+    for (const o of this.cloud.objects) {
+      o.parent.remove(o);
+      o.geometry.dispose();
+      o.material.dispose();
+    }
+    this.cloud = null;
+  }
+
   _clearCurrent() {
     this._fly = null;
     this.highlightedId = null;
+    this._disposeCloud();
+    if (this.gridObj) {
+      this.backScene.remove(this.gridObj);
+      this.gridObj.geometry.dispose();
+      this.gridObj.material.dispose();
+      this.gridObj = null;
+    }
     if (this.sceneGroup) {
       this.scene.remove(this.sceneGroup);
       this.sceneGroup.traverse((obj) => {
@@ -359,35 +450,49 @@ export class EgoRay3DViewer {
       });
       this.sceneGroup = null;
     }
-    for (const t of this._textures || []) t.dispose();
+    for (const t of this._textures) t.dispose();
     this._textures = [];
     this.lineMats.clear();
-    this.gridObj = null;
-    this.pointsObj = null;
     this.camGroup = null;
     this.rayGroup = null;
     this.otherDotsGroup = null;
     this.wearerGroup = null;
-    this.wearerPulse = null;
-    this.rayPulse = null;
-    this.rayPulse2 = null;
     this.inspectGroup = null;
     this.labelsEl.innerHTML = "";
     this.pins = [];
   }
 
-  _rebuildGrid() {
-    if (!this.sceneGroup || !this.currentMeta) return;
-    if (this.gridObj) {
-      this.sceneGroup.remove(this.gridObj);
-      this.gridObj.geometry.dispose();
-      this.gridObj.material.dispose();
-      this.gridObj = null;
+  _buildGrid(meta) {
+    const gs = Math.max(meta.orbit_r * 1.45, 2.5) / 2;
+    const yf = meta.y_floor;
+    const N = 10, S = 12;
+    const base = new THREE.Color(hex(PALETTE.grid));
+    const pos = [];
+    const col = [];
+    const fade = (x, z) => {
+      const a = 1 - Math.max(0, Math.min(1, (Math.hypot(x, z) / gs - 0.3) / 0.68));
+      return a <= 0.02 ? 0 : 0.14 + 0.62 * a * a;
+    };
+    const push = (x, z) => {
+      pos.push(x, yf, z);
+      col.push(base.r, base.g, base.b, fade(x, z));
+    };
+    for (let k = -N; k <= N; k++) {
+      const o = (k / N) * gs;
+      for (let j = 0; j < S * 2; j++) {
+        const u0 = (j / S - 1) * gs, u1 = ((j + 1) / S - 1) * gs;
+        push(u0, o);
+        push(u1, o);
+        push(o, u0);
+        push(o, u1);
+      }
     }
-    const gSize = Math.max(this.currentMeta.orbit_r * 1.45, 2.5);
-    this.gridObj = new THREE.GridHelper(gSize, 14, 0xd5dde8, 0xe8edf3);
-    this.gridObj.position.y = this.currentMeta.y_floor;
-    this.sceneGroup.add(this.gridObj);
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geom.setAttribute("color", new THREE.Float32BufferAttribute(col, 4));
+    this.gridObj = new THREE.LineSegments(geom, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthTest: false, depthWrite: false }));
+    this.gridObj.renderOrder = 1;
+    this.backScene.add(this.gridObj);
   }
 
   _mountScene(entry) {
@@ -400,46 +505,32 @@ export class EgoRay3DViewer {
     this.sceneGroup = root;
     this.scene.add(root);
 
-    this._rebuildGrid();
+    this._buildGrid(meta);
     this._rebuildPointCloud();
 
     this.camGroup = new THREE.Group();
-    this.camGroup.add(this._frustum(meta.exo_cam, COL_EXO));
-    this.camGroup.add(this._frustum(meta.ego_cam, COL_EGO));
+    this.camGroup.add(this._frustum(meta.exo_cam, COL_EXO, PALETTE.exo));
+    this.camGroup.add(this._frustum(meta.ego_cam, COL_EGO, PALETTE.ego));
     root.add(this.camGroup);
 
     this.rayGroup = new THREE.Group();
-    const rs = meta.ray.start;
-    const re = meta.ray.end;
-    this.rayGroup.add(this._lines([...rs, ...re], COL_RAY, 7, 0.16, 0));
-    this.rayGroup.add(this._lines([...rs, ...re], COL_EGO, 2.2, 1.0, 0.55));
-    const goldTex = makeMarkerTexture("#f59e0b");
-    const greenTex = makeMarkerTexture("#10b981");
-    this._textures.push(goldTex, greenTex);
-    this.rayPulse = makeMarker(rs, goldTex, 10);
-    this.rayPulse2 = makeMarker(rs, greenTex, 8, 0.9);
-    this.rayGroup.add(this.rayPulse);
-    this.rayGroup.add(this.rayPulse2);
+    this.rayGroup.add(this._lines([...meta.ray.start, ...meta.ray.end], COL_EGO, LOOK.rayPx, 1.0, LOOK.hidden, 0, 3));
     root.add(this.rayGroup);
 
     this.wearerGroup = new THREE.Group();
     const wCand = meta.candidates.find((c) => c.is_wearer && c.pos);
     if (wCand) {
-      const wTex = makeMarkerTexture("#059669");
-      const ringTex = makeMarkerTexture("#10b981", true);
-      this._textures.push(wTex, ringTex);
-      this.wearerGroup.add(makeMarker(wCand.pos, wTex, 15));
-      this.wearerPulse = makeMarker(wCand.pos, ringTex, 26, 0.8);
-      this.wearerGroup.add(this.wearerPulse);
+      this.wearerGroup.add(this._marker(wCand.pos, PALETTE.wear, 23.4, 0.13));
+      this.wearerGroup.add(this._marker(wCand.pos, PALETTE.wear, 9.2));
     }
     root.add(this.wearerGroup);
 
     this.otherDotsGroup = new THREE.Group();
-    const redTex = makeMarkerTexture("#dc2626");
+    const redTex = makeMarkerTexture(PALETTE.other);
     this._textures.push(redTex);
     for (const c of meta.candidates) {
       if (c.is_wearer || !c.pos) continue;
-      this.otherDotsGroup.add(makeMarker(c.pos, redTex, 12));
+      this.otherDotsGroup.add(makeMarker(c.pos, redTex, 8.4));
     }
     root.add(this.otherDotsGroup);
 
@@ -462,8 +553,8 @@ export class EgoRay3DViewer {
       this.labelsEl.appendChild(el);
       this.pins.push({ pos: new THREE.Vector3(...pos), el, groupKey, candId });
     };
-    addPin(meta.exo_cam.origin, "Exo cam", "exo", "cameras");
-    addPin(meta.ego_cam.origin, "Ego cam", "ego", "cameras");
+    addPin(meta.exo_cam.origin, "Exo", "exo", "cameras");
+    addPin(meta.ego_cam.origin, "Ego", "ego", "cameras");
     if (wCand) {
       addPin(wCand.pos, `Wearer #${wCand.id}`, "wearer", "ray", wCand.id);
     }
@@ -483,69 +574,63 @@ export class EgoRay3DViewer {
 
   _rebuildPointCloud() {
     if (!this.rawScene || !this.sceneGroup) return;
-    if (this.pointsObj) {
-      this.sceneGroup.remove(this.pointsObj);
-      this.pointsObj.geometry.dispose();
-      this.pointsObj.material.dispose();
-      this.pointsObj = null;
-    }
-    const { meta, pos, rgb, view, cand } = this.rawScene;
-    const includeEgo = this.state.includeEgo;
-    const tint = this.state.tint;
-    const wearer = meta.wearer;
-    const n = meta.n_points;
-
-    let count = 0;
+    this._disposeCloud();
+    const s = this.rawScene;
+    const { pos, view, cand, alpha, wash, size, n } = s;
+    const rgb = cloudColors(s, this.state.tint);
+    const lists = [[], [], []];
     for (let i = 0; i < n; i++) {
-      if (includeEgo || view[i] === 0) count++;
+      if (!this.state.includeEgo && view[i] !== 0) continue;
+      const a = alpha[i];
+      if (a < 0.04 && wash[i] < 0.04) continue;
+      lists[a >= 0.97 ? 0 : a >= 0.04 ? 1 : 2].push(i);
     }
-    const outPos = new Float32Array(count * 3);
-    const outCol = new Float32Array(count * 3);
-    let j = 0;
-    for (let i = 0; i < n; i++) {
-      if (!includeEgo && view[i] !== 0) continue;
-      const i3 = i * 3;
-      const j3 = j * 3;
-      outPos[j3] = pos[i3];
-      outPos[j3 + 1] = pos[i3 + 1];
-      outPos[j3 + 2] = pos[i3 + 2];
-      let r = rgb[i3];
-      let g = rgb[i3 + 1];
-      let b = rgb[i3 + 2];
-      if (tint && cand[i] >= 0) {
-        if (cand[i] === wearer) {
-          r = r * 0.48 + RGB_WEARER[0] * 0.52;
-          g = g * 0.48 + RGB_WEARER[1] * 0.52;
-          b = b * 0.48 + RGB_WEARER[2] * 0.52;
-        } else {
-          r = r * 0.58 + RGB_OTHER[0] * 0.42;
-          g = g * 0.58 + RGB_OTHER[1] * 0.42;
-          b = b * 0.58 + RGB_OTHER[2] * 0.42;
-        }
+    const m = lists[0].length + lists[1].length + lists[2].length;
+    const p = new Float32Array(m * 3);
+    const c = new Uint8Array(m * 3);
+    const a = new Float32Array(m);
+    const w = new Float32Array(m);
+    const z = new Float32Array(m);
+    let k = 0;
+    for (const list of lists) {
+      for (const i of list) {
+        const i3 = i * 3, k3 = k * 3;
+        p[k3] = pos[i3];
+        p[k3 + 1] = pos[i3 + 1];
+        p[k3 + 2] = pos[i3 + 2];
+        c[k3] = rgb[i3];
+        c[k3 + 1] = rgb[i3 + 1];
+        c[k3 + 2] = rgb[i3 + 2];
+        a[k] = alpha[i];
+        w[k] = wash[i];
+        z[k] = size[i];
+        k++;
       }
-      const m = (r + g + b) / 3.0;
-      r = Math.max(0, Math.min(255, m + (r - m) * 1.18));
-      g = Math.max(0, Math.min(255, m + (g - m) * 1.18));
-      b = Math.max(0, Math.min(255, m + (b - m) * 1.18));
-      outCol[j3] = r / 255;
-      outCol[j3 + 1] = g / 255;
-      outCol[j3 + 2] = b / 255;
-      j++;
     }
-    if (!this._circleTex) this._circleTex = makeCircleSpriteTexture();
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute("position", new THREE.BufferAttribute(outPos, 3));
-    geom.setAttribute("color", new THREE.BufferAttribute(outCol, 3));
-    const mat = new THREE.PointsMaterial({
-      size: Number(this.state.pointSize) * 1.24,
-      sizeAttenuation: false,
-      vertexColors: true,
-      map: this._circleTex,
-      alphaTest: 0.28,
-      transparent: false,
-    });
-    this.pointsObj = new THREE.Points(geom, mat);
-    this.sceneGroup.add(this.pointsObj);
+    const posAttr = new THREE.BufferAttribute(p, 3);
+    const colAttr = new THREE.BufferAttribute(c, 3, true);
+    const sizeAttr = new THREE.BufferAttribute(z, 1);
+    const part = (alphaAttr, start, count, opts, uniforms) => {
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute("position", posAttr);
+      geom.setAttribute("aColor", colAttr);
+      geom.setAttribute("aAlpha", alphaAttr);
+      geom.setAttribute("aSize", sizeAttr);
+      geom.setDrawRange(start, count);
+      const obj = new THREE.Points(geom, new THREE.ShaderMaterial({ vertexShader: POINT_VERT, fragmentShader: POINT_FRAG, uniforms, ...opts }));
+      obj.frustumCulled = false;
+      return obj;
+    };
+    const alphaAttr = new THREE.BufferAttribute(a, 1);
+    const nSolid = lists[0].length, nFaded = lists[1].length;
+    const u = this.pointUniforms;
+    const solid = part(alphaAttr, 0, nSolid, {}, { ...u, uOpaque: { value: 1 } });
+    const faded = part(alphaAttr, nSolid, nFaded, { transparent: true, depthWrite: false }, { ...u, uOpaque: { value: 0 } });
+    faded.renderOrder = 2;
+    const under = part(new THREE.BufferAttribute(w, 1), 0, m, {}, { uScale: { value: 0 }, uRange: u.uRange, uFog: u.uFog, uOpaque: { value: 0 } });
+    this.sceneGroup.add(solid, faded);
+    this.washScene.add(under);
+    this.cloud = { objects: [solid, faded, under] };
   }
 
   _syncVisibility() {
@@ -576,7 +661,7 @@ export class EgoRay3DViewer {
       }
       const x = (v.x * 0.5 + 0.5) * w;
       const y = (-v.y * 0.5 + 0.5) * h;
-      if (x < -40 || x > w + 40 || y < 40 || y > h - 56) {
+      if (x < 6 || x > w - 6 || y < 12 || y > h - 12) {
         p.el.style.display = "none";
         continue;
       }
@@ -598,27 +683,32 @@ export class EgoRay3DViewer {
       this.controls.target.lerpVectors(this._fly.startTarget, this._fly.endTarget, u);
       if (raw >= 1.0) this._fly = null;
     }
-
-    if (this.wearerPulse) {
-      const phase = (t * 0.6) % 1.0;
-      this.wearerPulse.material.size = 18 + phase * 26;
-      this.wearerPulse.material.opacity = 0.85 * (1.0 - phase);
-    }
-    if (this.rayPulse && this.currentMeta && this.state.ray) {
-      const s = this.currentMeta.ray.start;
-      const e = this.currentMeta.ray.end;
-      const u1 = (t * 0.32) % 1.0;
-      const u2 = (u1 + 0.5) % 1.0;
-      const p1 = this.rayPulse.geometry.attributes.position;
-      p1.setXYZ(0, s[0] + (e[0] - s[0]) * u1, s[1] + (e[1] - s[1]) * u1, s[2] + (e[2] - s[2]) * u1);
-      p1.needsUpdate = true;
-      const p2 = this.rayPulse2.geometry.attributes.position;
-      p2.setXYZ(0, s[0] + (e[0] - s[0]) * u2, s[1] + (e[1] - s[1]) * u2, s[2] + (e[2] - s[2]) * u2);
-      p2.needsUpdate = true;
-    }
     this.controls.autoRotate = Boolean(this.state.autoOrbit) && !this._userInteracting && !this._fly;
     this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+
+    const meta = this.currentMeta;
+    if (meta) {
+      const R = meta.orbit_r || 3;
+      const eye = this.camera.position;
+      this.fog.set(eye.distanceTo(this.controls.target) - 0.1 * R, LOOK.fog / (LOOK.fogRange * R), LOOK.fog);
+      if (this.gridObj) {
+        const dy = Math.abs(eye.y - meta.y_floor);
+        const tilt = Math.max(0, Math.min(1, (dy / (Math.hypot(eye.x, eye.y - meta.y_floor, eye.z) || 1) - 0.05) / 0.2));
+        this.gridObj.material.opacity = tilt;
+        this.gridObj.visible = tilt > 0;
+      }
+    }
+    const r = this.renderer;
+    r.setRenderTarget(this.washRT);
+    r.clear();
+    r.render(this.washScene, this.camera);
+    r.setRenderTarget(this.fillRT);
+    r.clear();
+    r.render(this.fillScene, this.camera);
+    r.setRenderTarget(null);
+    r.clear();
+    r.render(this.backScene, this.camera);
+    r.render(this.scene, this.camera);
     this._updatePins();
   }
 }

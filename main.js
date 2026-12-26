@@ -1,3 +1,5 @@
+import { PALETTE, LOOK, CloudRaster, loadCloud } from "./cloudfx.js?v=20261226a";
+
 const DEFAULT_SCENES = [
   { tag: "egohumans", title: "Real Humans · Outdoor Tagging", short: "Real Humans", badge: "Real · L2", isReal: true },
   { tag: "wild_animals", title: "Wild Animals · Lions", short: "Wild Lions", badge: "Unseen Wearer · L3", isReal: false },
@@ -7,7 +9,6 @@ const DEFAULT_SCENES = [
   { tag: "underwater", title: "Underwater Sea Turtles", short: "Sea Turtles", badge: "Unseen Wearer · L3", isReal: false },
 ];
 
-// Short names for the scene strip and the 3D HUD.
 const SCENE_INFO = {
   egohumans: { label: "Humans", name: "EgoHumans", lvl: "L2" },
   v2xreal: { label: "Vehicles", name: "V2X-Real", lvl: "L3" },
@@ -32,9 +33,6 @@ const easeInOut = (x) => {
 };
 const sceneInfo = (sc) => SCENE_INFO[sc.tag] || { label: sc.short, name: sc.title, lvl: "" };
 
-/* ============================================================
-   LIGHTBOX
-============================================================ */
 const lightbox = {
   el: $("lightbox"),
   img: $("lightboxImg"),
@@ -77,9 +75,6 @@ function initLightbox() {
   });
 }
 
-/* ============================================================
-   3D DEMO
-============================================================ */
 function buildSceneStrip(container, onSelect) {
   container.innerHTML = "";
   return SCENES.map((sc, idx) => {
@@ -253,9 +248,6 @@ async function initDemo() {
   select(0);
 }
 
-/* ============================================================
-   METHOD WALKTHROUGH (A)-(E)
-============================================================ */
 const THEATER_ACTS = [
   { dur: 8.5, title: "VGGT-Ω lifts the image pair to <b>3D</b>" },
   { dur: 10.0, title: "A <b>training-free</b> readout finds the wearer" },
@@ -271,193 +263,131 @@ function loadMathImage(name) {
 }
 
 function createActBPointCloud(canvas) {
-  let state = { loaded: false };
   const mathImgs = {
     e: loadMathImage("e_exo"),
     phi: loadMathImage("phi_u"),
     d: loadMathImage("d_u"),
     c: loadMathImage("c_hat"),
   };
-  (async () => {
-    try {
-      const [mRes, bRes] = await Promise.all([
-        fetch("./assets/scenes/egohumans.json"),
-        fetch("./assets/scenes/egohumans.bin"),
-      ]);
-      if (!mRes.ok || !bRes.ok) return;
-      const meta = await mRes.json();
-      const buf = await bRes.arrayBuffer();
-      const n = meta.n_points;
-      const qpos = new Int16Array(buf, meta.offsets.pos, n * 3);
-      const rgbAll = new Uint8Array(buf, meta.offsets.rgb, n * 3);
-      const candAll = new Int16Array(buf, meta.offsets.cand, n);
-      const mn = meta.pos_quant.min;
-      const sc = meta.pos_quant.scale;
-
-      const idxs = [];
-      for (let i = 0; i < n; i++) {
-        const y = mn[1] + (qpos[i * 3 + 1] + 32768) * sc[1];
-        const z = mn[2] + (qpos[i * 3 + 2] + 32768) * sc[2];
-        if (y > 1.45 || z < -2.3 || z > 2.6) continue;
-        if (candAll[i] >= 0 || i % 4 === 0) idxs.push(i);
-      }
-      const m = idxs.length;
-      const pts = new Float32Array(m * 3);
-      const col32 = new Uint32Array(m);
-      const cand = new Int16Array(m);
-      const wId = meta.wearer;
-      for (let k = 0; k < m; k++) {
-        const i = idxs[k];
-        const i3 = i * 3, k3 = k * 3;
-        pts[k3] = mn[0] + (qpos[i3] + 32768) * sc[0];
-        pts[k3 + 1] = mn[1] + (qpos[i3 + 1] + 32768) * sc[1];
-        pts[k3 + 2] = mn[2] + (qpos[i3 + 2] + 32768) * sc[2];
-        let r = rgbAll[i3], g = rgbAll[i3 + 1], b = rgbAll[i3 + 2];
-        const cid = candAll[i];
-        cand[k] = cid;
-        if (cid === wId) {
-          r = r * 0.3 + 16 * 0.7; g = g * 0.3 + 185 * 0.7; b = b * 0.3 + 129 * 0.7;
-        } else if (cid >= 0) {
-          r = r * 0.42 + 225 * 0.58; g = g * 0.42 + 45 * 0.58; b = b * 0.42 + 45 * 0.58;
-        } else {
-          r = r * 0.7 + 246 * 0.3; g = g * 0.7 + 248 * 0.3; b = b * 0.7 + 251 * 0.3;
-        }
-        const ri = Math.min(255, r | 0), gi = Math.min(255, g | 0), bi = Math.min(255, b | 0);
-        col32[k] = (255 << 24) | (bi << 16) | (gi << 8) | ri;
-      }
-      state = { loaded: true, pts, col32, cand, meta, count: m, imgBuf: null, buf32: null, zBuf: null, bg32: null, lastW: 0, lastH: 0 };
-    } catch (_) {}
-  })();
-
   const ctx = canvas ? canvas.getContext("2d") : null;
+  const raster = new CloudRaster();
+  let meta = null;
+  let nextAt = 0;
+  let lastKey = "";
+  loadCloud("egohumans").then((scene) => {
+    raster.build(scene, { keep: 0.6, fade: 0.34, filter: (x, y, z) => y <= 1.45 && z >= -2.3 && z <= 2.6 });
+    meta = scene.meta;
+  }).catch(() => {});
 
-  function render(p, globalTime) {
+  function render(p, time) {
     if (!ctx) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const now = performance.now();
+    if (now < nextAt) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const cssW = Math.max(300, canvas.clientWidth || 720);
     const cssH = Math.max(220, canvas.clientHeight || 430);
+    const k = Math.max(0.74, Math.min(1, cssW / 620));
+    const font = `600 ${(13.5 * k).toFixed(1)}px "Inter Variable", Inter, sans-serif`;
+    const ready = Object.values(mathImgs).filter((m) => m.complete && m.naturalWidth).length;
+    const key = [p.toFixed(3), time.toFixed(2), cssW, cssH, dpr, meta ? 1 : 0, ready].join("|");
+    if (key === lastKey) return;
+    lastKey = key;
     const pw = Math.round(cssW * dpr), ph = Math.round(cssH * dpr);
     if (canvas.width !== pw || canvas.height !== ph) {
       canvas.width = pw;
       canvas.height = ph;
     }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, pw, ph);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    if (!state.loaded) {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = "#f6f8fb";
-      ctx.fillRect(0, 0, cssW, cssH);
-      ctx.fillStyle = "#94a3b8";
+    if (!meta) {
+      ctx.save();
+      ctx.fillStyle = PALETTE.muted;
       ctx.font = '500 13px "Inter Variable", Inter, sans-serif';
       ctx.textAlign = "center";
       ctx.fillText("Loading point cloud…", cssW * 0.5, cssH * 0.5);
+      ctx.restore();
       return;
     }
 
-    if (state.lastW !== pw || state.lastH !== ph) {
-      state.imgBuf = ctx.createImageData(pw, ph);
-      state.buf32 = new Uint32Array(state.imgBuf.data.buffer);
-      state.zBuf = new Float32Array(pw * ph);
-      state.bg32 = new Uint32Array(pw * ph);
-      for (let y = 0; y < ph; y++) {
-        const dy = (y - ph * 0.42) / (ph * 0.7);
-        for (let x = 0; x < pw; x++) {
-          const dx = (x - pw * 0.5) / (pw * 0.7);
-          const t = Math.min(1, Math.hypot(dx, dy));
-          const r = (255 * (1 - t) + 240 * t) | 0;
-          const g = (255 * (1 - t) + 244 * t) | 0;
-          const b = (255 * (1 - t) + 249 * t) | 0;
-          state.bg32[y * pw + x] = (255 << 24) | (b << 16) | (g << 8) | r;
-        }
-      }
-      state.lastW = pw;
-      state.lastH = ph;
-    }
-
-    const { pts, col32, cand, meta, count, imgBuf, buf32, zBuf, bg32 } = state;
-    buf32.set(bg32);
-    zBuf.fill(1e9);
-
-    const az = 0.24 + 0.34 * Math.sin(globalTime * 0.38);
-    const el = 0.46 + 0.06 * Math.sin(globalTime * 0.29 + 0.7);
-    const R = 4.55;
-    const tx = 0.32, ty = -0.06, tz = 0.32;
-    const ex = tx + R * Math.cos(el) * Math.sin(az);
-    const ey = ty + R * Math.sin(el);
-    const ez = tz + R * Math.cos(el) * Math.cos(az);
-
-    let fx = tx - ex, fy = ty - ey, fz = tz - ez;
-    const fLen = Math.hypot(fx, fy, fz);
-    fx /= fLen; fy /= fLen; fz /= fLen;
-    let rx = -fz, ry = 0, rz = fx;
-    const rLen = Math.hypot(rx, rz);
-    rx /= rLen; rz /= rLen;
-    const ux = ry * fz - rz * fy;
-    const uy = rz * fx - rx * fz;
-    const uz = rx * fy - ry * fx;
-
-    const flP = (ph * 0.5) / Math.tan((42 * Math.PI) / 360);
-    const cxP = pw * 0.5, cyP = ph * 0.52;
-    const splatBase = dpr >= 1.5 ? 2 : 1;
-    for (let i = 0; i < count; i++) {
-      const i3 = i * 3;
-      const dx = pts[i3] - ex, dy = pts[i3 + 1] - ey, dz = pts[i3 + 2] - ez;
-      const z = dx * fx + dy * fy + dz * fz;
-      if (z <= 0.2) continue;
-      const invZ = flP / z;
-      const px = (cxP + (dx * rx + dy * ry + dz * rz) * invZ) | 0;
-      const py = (cyP - (dx * ux + dy * uy + dz * uz) * invZ) | 0;
-      const rad = cand[i] >= 0 ? splatBase + 1 : splatBase;
-      if (px < rad || px >= pw - rad || py < rad || py >= ph - rad) continue;
-      const c = col32[i];
-      for (let oy = -rad; oy <= rad; oy++) {
-        const row = (py + oy) * pw;
-        for (let ox = -rad; ox <= rad; ox++) {
-          if (ox * ox + oy * oy > rad * rad + 1) continue;
-          const idx = row + px + ox;
-          if (z < zBuf[idx]) {
-            zBuf[idx] = z;
-            buf32[idx] = c;
-          }
-        }
-      }
-    }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.putImageData(imgBuf, 0, 0);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
+    const az = 0.24 + 0.34 * Math.sin(time * 0.38);
+    const el = 0.46 + 0.06 * Math.sin(time * 0.29 + 0.7);
+    const D = 4.55;
+    const tgt = [0.32, -0.06, 0.32];
+    const eye = [tgt[0] + D * Math.cos(el) * Math.sin(az), tgt[1] + D * Math.sin(el), tgt[2] + D * Math.cos(el) * Math.cos(az)];
+    const f = [(tgt[0] - eye[0]) / D, (tgt[1] - eye[1]) / D, (tgt[2] - eye[2]) / D];
+    const rl = Math.hypot(f[0], f[2]);
+    const r = [-f[2] / rl, 0, f[0] / rl];
+    const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
     const fl = (cssH * 0.5) / Math.tan((42 * Math.PI) / 360);
-    const cx0 = cssW * 0.5, cy0 = cssH * 0.52;
-    const proj = (pt) => {
-      const dx = pt[0] - ex, dy = pt[1] - ey, dz = pt[2] - ez;
-      const z = dx * fx + dy * fy + dz * fz;
+    const cam = { eye, f, r, u, fl, cx: cssW * 0.5, cy: cssH * 0.52 };
+    const proj = (q) => {
+      const dx = q[0] - eye[0], dy = q[1] - eye[1], dz = q[2] - eye[2];
+      const z = dx * f[0] + dy * f[1] + dz * f[2];
       if (z <= 0.1) return null;
-      return [cx0 + ((dx * rx + dy * ry + dz * rz) / z) * fl, cy0 - ((dx * ux + dy * uy + dz * uz) / z) * fl, z];
+      return [cam.cx + ((dx * r[0] + dy * r[1] + dz * r[2]) / z) * fl, cam.cy - ((dx * u[0] + dy * u[1] + dz * u[2]) / z) * fl, z];
     };
 
-    const yf = meta.y_floor;
-    ctx.strokeStyle = "rgba(148, 163, 184, 0.2)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let k = -4; k <= 4; k++) {
-      const o = k * 0.52;
-      const a1 = proj([-2.08, yf, o]), b1 = proj([2.08, yf, o]);
-      if (a1 && b1) { ctx.moveTo(a1[0], a1[1]); ctx.lineTo(b1[0], b1[1]); }
-      const a2 = proj([o, yf, -2.08]), b2 = proj([o, yf, 2.08]);
-      if (a2 && b2) { ctx.moveTo(a2[0], a2[1]); ctx.lineTo(b2[0], b2[1]); }
-    }
-    ctx.stroke();
+    raster.resize(cssW, cssH, dpr);
+    raster.render(cam, D, meta.orbit_r || 3);
 
-    const drawFrustum = (cam, col, alpha) => {
+    const yf = meta.y_floor;
+    const G = 2.08, S = 8;
+    ctx.strokeStyle = PALETTE.grid;
+    ctx.lineWidth = 0.8;
+    for (let band = 0; band < 3; band++) {
+      ctx.globalAlpha = 0.22 + 0.24 * band;
+      ctx.beginPath();
+      for (let k = -4; k <= 4; k++) {
+        const o = k * 0.52;
+        for (let j = 0; j < S; j++) {
+          const u0 = (j / S) * 2 * G - G, u1 = ((j + 1) / S) * 2 * G - G;
+          const fade = 1 - clamp((Math.hypot(o, (u0 + u1) / 2) / G - 0.3) / 0.7);
+          if (fade <= 0.02 || Math.min(2, Math.floor(fade * 3)) !== band) continue;
+          const a1 = proj([u0, yf, o]), b1 = proj([u1, yf, o]);
+          if (a1 && b1) { ctx.moveTo(a1[0], a1[1]); ctx.lineTo(b1[0], b1[1]); }
+          const a2 = proj([o, yf, u0]), b2 = proj([o, yf, u1]);
+          if (a2 && b2) { ctx.moveTo(a2[0], a2[1]); ctx.lineTo(b2[0], b2[1]); }
+        }
+      }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    raster.compose(ctx);
+
+    const ink = (color, width) => {
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+      ctx.lineWidth = width + 2.2;
+      ctx.stroke();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.stroke();
+    };
+
+    const dot = (q, fill, rad) => {
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath(); ctx.arc(q[0], q[1], rad + 1.4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = fill;
+      ctx.beginPath(); ctx.arc(q[0], q[1], rad, 0, Math.PI * 2); ctx.fill();
+    };
+
+    const frustum = (spec, color, alpha) => {
       if (alpha <= 0.01) return null;
-      const po = proj(cam.origin);
-      const pcs = cam.corners.map(proj);
-      const ptip = proj(cam.tip);
+      const po = proj(spec.origin);
+      const pcs = spec.corners.map(proj);
+      const ptip = proj(spec.tip);
       if (!po || pcs.some((c) => !c)) return null;
       ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.strokeStyle = col;
-      ctx.lineWidth = 1.5;
       ctx.lineJoin = "round";
+      ctx.fillStyle = color;
+      ctx.globalAlpha = alpha * LOOK.planeFill;
+      ctx.beginPath();
+      ctx.moveTo(pcs[0][0], pcs[0][1]);
+      for (let i = 1; i < 4; i++) ctx.lineTo(pcs[i][0], pcs[i][1]);
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = alpha;
       ctx.beginPath();
       for (const pc of pcs) { ctx.moveTo(po[0], po[1]); ctx.lineTo(pc[0], pc[1]); }
       ctx.moveTo(pcs[0][0], pcs[0][1]);
@@ -466,54 +396,50 @@ function createActBPointCloud(canvas) {
         ctx.moveTo((pcs[0][0] + pcs[1][0]) * 0.5, (pcs[0][1] + pcs[1][1]) * 0.5);
         ctx.lineTo(ptip[0], ptip[1]);
       }
-      ctx.stroke();
-      ctx.fillStyle = col;
-      ctx.beginPath(); ctx.arc(po[0], po[1], 3.5, 0, Math.PI * 2); ctx.fill();
+      ink(color, 1.5);
+      dot(po, color, 3.2);
       ctx.restore();
       return po;
     };
 
-    const tag = (x, y, text, color, dx = 10, dy = -10) => {
+    const chip = (x, y, text, color, dx = 10, dy = -10, left = false) => {
       ctx.save();
-      ctx.font = '600 15px "Inter Variable", Inter, sans-serif';
-      const tw = ctx.measureText(text).width;
-      const w = tw + 18, h = 27;
-      const bx = Math.max(6, Math.min(cssW - w - 6, x + dx));
-      const by = Math.max(40, Math.min(cssH - h - 6, y + dy - h * 0.5));
-      ctx.fillStyle = "rgba(255,255,255,0.94)";
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.roundRect(bx, by, w, h, 6);
-      ctx.fill();
-      ctx.stroke();
+      ctx.font = font;
+      const w = ctx.measureText(text).width + 14 * k, h = 23 * k;
+      const bx = Math.max(6, Math.min(cssW - w - 6, left ? x - w - dx * k : x + dx * k));
+      const by = Math.max(40, Math.min(cssH - h - 6, y + dy * k - h * 0.5));
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath(); ctx.roundRect(bx - 1, by - 1, w + 2, h + 2, 5); ctx.fill();
       ctx.fillStyle = color;
+      ctx.beginPath(); ctx.roundRect(bx, by, w, h, 4); ctx.fill();
+      ctx.fillStyle = "#ffffff";
       ctx.textBaseline = "middle";
-      ctx.fillText(text, bx + 7, by + h * 0.5 + 0.5);
+      ctx.fillText(text, bx + 7 * k, by + h * 0.5 + 0.5);
       ctx.restore();
     };
 
     const mathTag = (x, y, img, color, hPx, dx = 10, dy = -10, alpha = 1) => {
       if (!img.complete || !img.naturalWidth) return;
-      const iw = (img.naturalWidth / img.naturalHeight) * hPx;
-      const w = iw + 12, h = hPx + 8;
-      const bx = Math.max(6, Math.min(cssW - w - 6, x + dx));
-      const by = Math.max(40, Math.min(cssH - h - 6, y + dy - h * 0.5));
+      const ih = hPx * k;
+      const iw = (img.naturalWidth / img.naturalHeight) * ih;
+      const w = iw + 12 * k, h = ih + 8 * k;
+      const bx = Math.max(6, Math.min(cssW - w - 6, x + dx * k));
+      const by = Math.max(40, Math.min(cssH - h - 6, y + dy * k - h * 0.5));
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.fillStyle = "rgba(255,255,255,0.95)";
+      ctx.fillStyle = "rgba(255,255,255,0.96)";
       ctx.strokeStyle = color;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.roundRect(bx, by, w, h, 6);
+      ctx.roundRect(bx, by, w, h, 4);
       ctx.fill();
       ctx.stroke();
-      ctx.drawImage(img, bx + 6, by + 4, iw, hPx);
+      ctx.drawImage(img, bx + 6 * k, by + 4 * k, iw, ih);
       ctx.restore();
     };
 
-    const pExo = drawFrustum(meta.exo_cam, "#0284c7", easeOut(p / 0.1));
-    const pEgo = drawFrustum(meta.ego_cam, "#d97706", easeOut((p - 0.04) / 0.12));
+    const pExo = frustum(meta.exo_cam, PALETTE.exo, easeOut(p / 0.1));
+    const pEgo = frustum(meta.ego_cam, PALETTE.ego, easeOut((p - 0.04) / 0.12));
 
     const rayProg = easeOut((p - 0.1) / 0.22);
     const rs = meta.ray.start, re = meta.ray.end;
@@ -523,22 +449,11 @@ function createActBPointCloud(canvas) {
       if (ps && pe) {
         ctx.save();
         ctx.lineCap = "round";
-        ctx.strokeStyle = "rgba(16, 185, 129, 0.18)";
-        ctx.lineWidth = 7;
-        ctx.beginPath(); ctx.moveTo(ps[0], ps[1]); ctx.lineTo(pe[0], pe[1]); ctx.stroke();
-        ctx.strokeStyle = "#059669";
-        ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.moveTo(ps[0], ps[1]); ctx.lineTo(pe[0], pe[1]); ctx.stroke();
-        const up = ((globalTime * 0.55) % 1.0) * rayProg;
-        const pp = proj([rs[0] + (re[0] - rs[0]) * up, rs[1] + (re[1] - rs[1]) * up, rs[2] + (re[2] - rs[2]) * up]);
-        if (pp) {
-          ctx.fillStyle = "#fbbf24";
-          ctx.beginPath(); ctx.arc(pp[0], pp[1], 4, 0, Math.PI * 2); ctx.fill();
-          ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5; ctx.stroke();
-        }
+        ctx.beginPath(); ctx.moveTo(ps[0], ps[1]); ctx.lineTo(pe[0], pe[1]);
+        ink(PALETTE.ego, 2);
         ctx.restore();
         if (rayProg > 0.6) {
-          mathTag((ps[0] + pe[0]) * 0.5, (ps[1] + pe[1]) * 0.5, mathImgs.e, "#059669", 22, -72, 6, clamp((rayProg - 0.6) / 0.3));
+          mathTag((ps[0] + pe[0]) * 0.5, (ps[1] + pe[1]) * 0.5, mathImgs.e, PALETTE.ego, 22, -72, 6, clamp((rayProg - 0.6) / 0.3));
         }
       }
     }
@@ -549,7 +464,7 @@ function createActBPointCloud(canvas) {
       ctx.save();
       ctx.globalAlpha = measProg;
       ctx.setLineDash([4, 5]);
-      ctx.strokeStyle = "rgba(100, 116, 139, 0.6)";
+      ctx.strokeStyle = "rgba(61, 63, 69, 0.6)";
       ctx.lineWidth = 1.2;
       for (const c of cands) {
         if (c.is_wearer || !c.pos) continue;
@@ -566,15 +481,13 @@ function createActBPointCloud(canvas) {
           let da = a1 - a0;
           if (da > Math.PI) da -= Math.PI * 2;
           if (da < -Math.PI) da += Math.PI * 2;
-          const R_arc = 74;
-          ctx.strokeStyle = "#be185d";
-          ctx.lineWidth = 1.8;
+          const arcR = 74;
           ctx.beginPath();
-          ctx.arc(pExo[0], pExo[1], R_arc, a0, a0 + da * measProg, da < 0);
-          ctx.stroke();
+          ctx.arc(pExo[0], pExo[1], arcR, a0, a0 + da * measProg, da < 0);
+          ink(PALETTE.violet, 1.8);
           if (measProg > 0.7) {
             const am = a0 + da * 0.5;
-            mathTag(pExo[0] + (R_arc + 16) * Math.cos(am), pExo[1] + (R_arc + 16) * Math.sin(am), mathImgs.phi, "#be185d", 19, -16, -2);
+            mathTag(pExo[0] + (arcR + 16) * Math.cos(am), pExo[1] + (arcR + 16) * Math.sin(am), mathImgs.phi, PALETTE.violet, 19, -16, -2);
           }
         }
       }
@@ -582,14 +495,12 @@ function createActBPointCloud(canvas) {
       if (c3 && pEgo) {
         const pc3 = proj(c3.pos);
         if (pc3) {
-          ctx.strokeStyle = "#0d9488";
-          ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.moveTo(pEgo[0], pEgo[1]);
           ctx.lineTo(pEgo[0] + (pc3[0] - pEgo[0]) * measProg, pEgo[1] + (pc3[1] - pEgo[1]) * measProg);
-          ctx.stroke();
+          ink(PALETTE.ink2, 1.8);
           if (measProg > 0.7) {
-            mathTag((pEgo[0] + pc3[0]) * 0.5, (pEgo[1] + pc3[1]) * 0.5, mathImgs.d, "#0d9488", 22, -10, -28);
+            mathTag((pEgo[0] + pc3[0]) * 0.5, (pEgo[1] + pc3[1]) * 0.5, mathImgs.d, PALETTE.ink2, 22, -10, -28);
           }
         }
       }
@@ -603,30 +514,26 @@ function createActBPointCloud(canvas) {
       if (!pc) continue;
       if (c.is_wearer) {
         if (lockProg > 0.01) {
-          const pulseR = 14 + 5 * Math.sin(globalTime * 3.6);
           ctx.save();
           ctx.globalAlpha = lockProg;
-          ctx.strokeStyle = "#10b981";
-          ctx.lineWidth = 1.8;
-          ctx.beginPath(); ctx.arc(pc[0], pc[1], pulseR, 0, Math.PI * 2); ctx.stroke();
+          ctx.beginPath(); ctx.arc(pc[0], pc[1], 12, 0, Math.PI * 2);
+          ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 3.4; ctx.stroke();
+          ctx.strokeStyle = PALETTE.wear; ctx.lineWidth = 1.5; ctx.stroke();
           ctx.restore();
         }
-        ctx.fillStyle = "#059669";
-        ctx.beginPath(); ctx.arc(pc[0], pc[1], 6.5, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2; ctx.stroke();
-        if (lockProg > 0.3) tag(pc[0], pc[1], "wearer #4", "#047857", -114, -6);
+        dot(pc, PALETTE.wear, 4.2);
+        if (lockProg > 0.3) chip(pc[0], pc[1], `Wearer #${c.id}`, PALETTE.wearInk, 18, 0, true);
       } else if (measProg > 0.1) {
         ctx.save();
         ctx.globalAlpha = measProg;
-        ctx.fillStyle = "#dc2626";
-        ctx.beginPath(); ctx.arc(pc[0], pc[1], 5, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5; ctx.stroke();
-        tag(pc[0], pc[1], `#${c.id}`, "#dc2626", 9, -8);
+        dot(pc, PALETTE.other, 3.6);
+        chip(pc[0], pc[1], `#${c.id}`, PALETTE.otherInk, 9, -8);
         ctx.restore();
       }
     }
-    if (pExo) tag(pExo[0], pExo[1], "exo", "#0284c7", 12, 12);
-    if (pEgo && p > 0.14) mathTag(pEgo[0], pEgo[1], mathImgs.c, "#b45309", 22, -14, -32);
+    if (pExo) chip(pExo[0], pExo[1], "Exo", PALETTE.exoInk, 12, 12);
+    if (pEgo && p > 0.14) mathTag(pEgo[0], pEgo[1], mathImgs.c, PALETTE.ego, 22, -14, -32);
+    nextAt = now + (performance.now() - now) * 1.5;
   }
 
   return { render };
@@ -652,7 +559,6 @@ function initMethodExplorer() {
   const actBPhase = $("actBPhaseLbl");
   const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // (A)
   const aIn = $("aIn");
   const aTokens = $("aTokens");
   const aCols = [0, 1, 2, 3].map((i) => $(`aCol${i}`));
@@ -666,14 +572,11 @@ function initMethodExplorer() {
   const aDepthReveal = $("aDepthReveal");
   const aDepthScan = $("aDepthScan");
 
-  // (B)
   const bBars = Array.from(document.querySelectorAll("#actBScoreTable .actb-bar i"));
   const bWin = $("actBWinRow");
 
-  // (C)
   const cCards = [0, 1, 2].map((i) => $(`actCCard${i}`));
 
-  // (D)
   const dPred = $("dPred");
   const dPredRay = $("dPredRay");
   const dPredLbl = $("dPredLbl");
@@ -684,7 +587,6 @@ function initMethodExplorer() {
   const dLora = $("dLora");
   const dWearers = Array.from(document.querySelectorAll("#dTransfer .d-wearer"));
 
-  // (E)
   const eTrail = $("eTrail");
   const eMarker = $("eMarker");
   const eCards = [$("eCard0"), $("eCard1")];
@@ -751,7 +653,7 @@ function initMethodExplorer() {
   }
 
   function animateB(p) {
-    actB.render(p, globalT);
+    actB.render(p, reduced ? 0 : globalT);
     if (actBPhase) {
       actBPhase.textContent =
         p < 0.24 ? "camera poses" :
@@ -853,11 +755,6 @@ function initMethodExplorer() {
   requestAnimationFrame(frame);
 }
 
-/* ============================================================
-   WHY DEPTH MATTERS (lion herd, schematic top view)
-============================================================ */
-// Each lion is placed where its readout terms put it: angle phi from the exo camera and
-// distance d (in units of |c|) from the predicted ego camera, recovered from s = d + 3 sin(phi).
 async function initDepthCase() {
   const svg = $("caseSvg");
   const verdict = $("labVerdict");
@@ -908,26 +805,22 @@ async function initDepthCase() {
   svg.innerHTML = "";
   const defs = el("defs");
   const pat = el("pattern", { id: "caseGrid", width: 28, height: 28, patternUnits: "userSpaceOnUse" }, defs);
-  el("path", { d: "M28 0H0V28", fill: "none", stroke: "#eef2f6", "stroke-width": 1 }, pat);
+  el("path", { d: "M28 0H0V28", fill: "none", stroke: "#f1efe9", "stroke-width": 1 }, pat);
   const clip = el("clipPath", { id: "caseInsetClip" }, defs);
-  el("rect", { x: 20, y: 20, width: 224, height: 126, rx: 12 }, clip);
-  el("rect", { x: 0, y: 0, width: 1120, height: 420, rx: 18, fill: "url(#caseGrid)" });
+  el("rect", { x: 20, y: 20, width: 224, height: 126, rx: 8 }, clip);
+  el("rect", { x: 0, y: 0, width: 1120, height: 420, rx: 10, fill: "url(#caseGrid)" });
 
-  // exo view inset
   el("image", { href: "./assets/cards/wild_animals_exo_ann.jpg", x: 20, y: 20, width: 224, height: 126, preserveAspectRatio: "xMidYMid slice", "clip-path": "url(#caseInsetClip)" });
-  el("rect", { x: 20, y: 20, width: 224, height: 126, rx: 12, fill: "none", stroke: "#dbe3ee" });
+  el("rect", { x: 20, y: 20, width: 224, height: 126, rx: 8, fill: "none", stroke: "#e3e0d8" });
   txt(32, 168, "exo view", "case-cap");
 
-  // ray from the exo camera through the predicted ego camera
   el("line", { x1: X0, y1: Y0, x2: cx, y2: Y0, class: "case-ray" });
   el("line", { x1: cx, y1: Y0, x2: 1100, y2: Y0, class: "case-ray ext" });
 
-  // angle-only: the narrow cone that holds both lions
   const half = ((Math.max(rival.angle, wearer.angle) + 0.35) * Math.PI) / 180;
   const far = 1100 - X0;
   el("path", { d: `M${X0} ${Y0} L${X0 + far} ${Y0 - far * Math.tan(half)} L${X0 + far} ${Y0 + far * Math.tan(half)} Z`, class: "case-wedge only-angle" });
 
-  // angle + depth: distances to the ego camera
   const bracket = (c, y, cls) => {
     const g = el("g", { class: `case-dist ${cls} only-depth` });
     el("path", { d: `M${c.x} ${y - 7}V${y + 7}M${c.x} ${y}H${cx}M${cx} ${y - 7}V${y + 7}`, class: "case-dim" }, g);
@@ -938,14 +831,12 @@ async function initDepthCase() {
   bracket(wearer, Y0 + 72, "good");
   bracket(rival, Y0 + 122, "bad");
 
-  // exo camera
   const cam = el("g", { transform: `translate(${X0} ${Y0})` });
   el("path", { d: "M0 0 L-34 -20 L-34 20 Z", class: "case-cam-fill" }, cam);
   el("path", { d: "M0 0 L-34 -20 L-34 20 Z", class: "case-cam" }, cam);
-  el("circle", { r: 5, fill: "#0284c7" }, cam);
+  el("circle", { r: 5, fill: PALETTE.exo }, cam);
   txt(X0 - 18, Y0 + 46, "exo camera", "case-label exo", svg, "middle");
 
-  // lions
   for (const c of cands) {
     const g = el("g", { class: `case-cand ${c.is_wearer ? "wear" : c === rival ? "rival" : "other"}`, transform: `translate(${c.x.toFixed(1)} ${c.y.toFixed(1)})` });
     const big = c.is_wearer || c === rival;
@@ -964,14 +855,12 @@ async function initDepthCase() {
     txt(lx, ly + 21, c.score.toFixed(2), "case-val only-depth", g, anchor);
   }
 
-  // predicted ego camera
   const eg = el("g", { transform: `translate(${cx} ${Y0})` });
   el("circle", { r: 16, class: "case-halo" }, eg);
-  el("circle", { r: 7, fill: "#d97706", stroke: "#fff", "stroke-width": 3 }, eg);
+  el("circle", { r: 7, fill: PALETTE.ego, stroke: "#fff", "stroke-width": 3 }, eg);
   el("image", { href: "./assets/math/c_hat.svg", x: 12, y: -42, width: 15, height: 20 }, eg);
   txt(32, -27, "ego camera", "case-label ego", eg);
 
-  // legend for the value row
   txt(1096, 402, "value: angle θ", "case-legend only-angle", svg, "end");
   txt(1096, 402, "value: score s", "case-legend only-depth", svg, "end");
 
@@ -990,9 +879,6 @@ async function initDepthCase() {
   render("depth");
 }
 
-/* ============================================================
-   FINDEGO-1M
-============================================================ */
 const DATASET_ITEMS = [
   { img: "comind.jpg", name: "CoMind", sub: "Real · indoor collaboration", lvl: "L0", cat: "real" },
   { img: "egohumans.jpg", name: "EgoHumans", sub: "Real · multi-person sports", lvl: "L2", cat: "real" },
@@ -1030,7 +916,7 @@ function initDatasetSection() {
     mosaic.innerHTML = DATASET_ITEMS.map((d) => `
       <figure class="dom-tile" data-cat="${d.cat}" data-lightbox="./assets/dataset/${d.img}" data-lb-title="FindEgo-1M · ${d.name}" data-lb-sub="${d.sub}">
         <img src="./assets/dataset/${d.img}" alt="${d.name}" loading="lazy">
-        <figcaption><span>${d.name}</span><span class="lvl-badge lvl-${d.lvl.toLowerCase()}">${d.lvl}</span></figcaption>
+        <figcaption><span>${d.name}</span><span class="tag">${d.lvl}</span></figcaption>
       </figure>
     `).join("");
 
@@ -1056,30 +942,27 @@ function initDatasetSection() {
   }
 }
 
-/* ============================================================
-   QUALITATIVE RESULTS
-============================================================ */
 const QUAL_ITEMS = [
-  { img: "real_gym.jpg", title: "EgoHumans · gym", badge: "Real", cls: "real", cat: "real" },
-  { img: "real_trail.jpg", title: "EgoHumans · trail", badge: "Real", cls: "real", cat: "real" },
-  { img: "v2x_rsu.jpg", title: "V2X-Real · roadside", badge: "Real", cls: "real", cat: "real" },
-  { img: "v2x_v2v.jpg", title: "V2X-Real · car to car", badge: "Real", cls: "real", cat: "real" },
-  { img: "droid_arm.jpg", title: "DROID · robot arm", badge: "Real", cls: "real", cat: "real" },
-  { img: "thermal_rgb2ir.jpg", title: "RGB ego → thermal exo", badge: "IR", cls: "ir", cat: "extreme" },
-  { img: "thermal_ir2ir.jpg", title: "Thermal → thermal", badge: "IR", cls: "ir", cat: "extreme" },
-  { img: "sports_football.jpg", title: "Football", badge: "L2", cls: "", cat: "extreme" },
-  { img: "sports_hockey.jpg", title: "Ice hockey", badge: "L2", cls: "", cat: "extreme" },
-  { img: "indoor_humans.jpg", title: "Indoor room", badge: "L1", cls: "", cat: "humans" },
-  { img: "nature_forest.jpg", title: "Forest", badge: "L1", cls: "", cat: "humans" },
-  { img: "city_street.jpg", title: "City street", badge: "L1", cls: "", cat: "humans" },
-  { img: "unreal_scene.jpg", title: "Unreal scene", badge: "L2", cls: "", cat: "humans" },
-  { img: "robot_vacuum.jpg", title: "Robot vacuums", badge: "L3", cls: "", cat: "l3" },
-  { img: "pets_home.jpg", title: "Pets", badge: "L3", cls: "", cat: "l3" },
-  { img: "wild_savanna.jpg", title: "Savanna herd", badge: "L3", cls: "", cat: "l3" },
-  { img: "underwater_rov.jpg", title: "Underwater ROVs", badge: "L3", cls: "", cat: "l3" },
-  { img: "underwater_divers.jpg", title: "Divers", badge: "L1", cls: "", cat: "l3" },
-  { img: "birds_flock.jpg", title: "Bird flock", badge: "L3", cls: "", cat: "l3" },
-  { img: "drones_air.jpg", title: "Drones", badge: "L3", cls: "", cat: "l3" },
+  { img: "real_gym.jpg", title: "EgoHumans · gym", badge: "Real", cat: "real" },
+  { img: "real_trail.jpg", title: "EgoHumans · trail", badge: "Real", cat: "real" },
+  { img: "v2x_rsu.jpg", title: "V2X-Real · roadside", badge: "Real", cat: "real" },
+  { img: "v2x_v2v.jpg", title: "V2X-Real · car to car", badge: "Real", cat: "real" },
+  { img: "droid_arm.jpg", title: "DROID · robot arm", badge: "Real", cat: "real" },
+  { img: "thermal_rgb2ir.jpg", title: "RGB ego → thermal exo", badge: "IR", cat: "extreme" },
+  { img: "thermal_ir2ir.jpg", title: "Thermal → thermal", badge: "IR", cat: "extreme" },
+  { img: "sports_football.jpg", title: "Football", badge: "L2", cat: "extreme" },
+  { img: "sports_hockey.jpg", title: "Ice hockey", badge: "L2", cat: "extreme" },
+  { img: "indoor_humans.jpg", title: "Indoor room", badge: "L1", cat: "humans" },
+  { img: "nature_forest.jpg", title: "Forest", badge: "L1", cat: "humans" },
+  { img: "city_street.jpg", title: "City street", badge: "L1", cat: "humans" },
+  { img: "unreal_scene.jpg", title: "Unreal scene", badge: "L2", cat: "humans" },
+  { img: "robot_vacuum.jpg", title: "Robot vacuums", badge: "L3", cat: "l3" },
+  { img: "pets_home.jpg", title: "Pets", badge: "L3", cat: "l3" },
+  { img: "wild_savanna.jpg", title: "Savanna herd", badge: "L3", cat: "l3" },
+  { img: "underwater_rov.jpg", title: "Underwater ROVs", badge: "L3", cat: "l3" },
+  { img: "underwater_divers.jpg", title: "Divers", badge: "L1", cat: "l3" },
+  { img: "birds_flock.jpg", title: "Bird flock", badge: "L3", cat: "l3" },
+  { img: "drones_air.jpg", title: "Drones", badge: "L3", cat: "l3" },
 ];
 
 function initQualitative(extraManifest) {
@@ -1097,11 +980,8 @@ function initQualitative(extraManifest) {
   if (grid) {
     grid.innerHTML = QUAL_ITEMS.map((item) => `
       <figure class="qual-card" data-qcat="${item.cat}" data-lightbox="./assets/qual/${item.img}" data-lb-title="Track A · ${item.title}">
-        <div class="qual-img-wrap">
-          <img src="./assets/qual/${item.img}" alt="${item.title}" loading="lazy">
-          <span class="qual-chip ${item.cls}">${item.badge}</span>
-        </div>
-        <figcaption>${item.title}</figcaption>
+        <img src="./assets/qual/${item.img}" alt="${item.title}" loading="lazy">
+        <figcaption><span>${item.title}</span><span class="tag">${item.badge}</span></figcaption>
       </figure>
     `).join("");
 
@@ -1128,8 +1008,8 @@ function initQualitative(extraManifest) {
     const cards = (extraManifest?.track_b || []).map((item) => {
       const title = names[item.name] || item.name;
       const badge = item.pred_present
-        ? `<span class="tag-pill green">present</span>`
-        : `<span class="tag-pill red">absent</span>`;
+        ? `<span class="tag ok">present</span>`
+        : `<span class="tag no">absent</span>`;
       return `
         <figure class="tbc-card" data-lightbox="./assets/tracks/${item.name}.jpg" data-lb-title="Track B · ${title}">
           <img src="./assets/tracks/${item.name}.jpg" alt="${title}" loading="lazy">
@@ -1142,7 +1022,7 @@ function initQualitative(extraManifest) {
           <img src="./assets/tracks/dc_q_present.jpg" alt="Exo view, wearer visible" loading="lazy">
           <img src="./assets/tracks/dc_q_ego.jpg" alt="Ego view" loading="lazy">
         </div>
-        <figcaption><span>Simulated room · exo / ego</span><span class="tag-pill green">present</span></figcaption>
+        <figcaption><span>Simulated room · exo / ego</span><span class="tag ok">present</span></figcaption>
       </figure>`);
     cards.push(`
       <figure class="tbc-card" data-lightbox="./assets/tracks/dc_q_absent.jpg" data-lb-title="Track B · simulated room, wearer out of view">
@@ -1150,7 +1030,7 @@ function initQualitative(extraManifest) {
           <img src="./assets/tracks/dc_q_absent.jpg" alt="Exo view, wearer not visible" loading="lazy">
           <img src="./assets/tracks/dc_q_absent_ego.jpg" alt="Ego view" loading="lazy">
         </div>
-        <figcaption><span>Simulated room · exo / ego</span><span class="tag-pill red">absent</span></figcaption>
+        <figcaption><span>Simulated room · exo / ego</span><span class="tag no">absent</span></figcaption>
       </figure>`);
     tbGrid.innerHTML = cards.join("");
   }
@@ -1161,7 +1041,7 @@ function initQualitative(extraManifest) {
     tcGrid.innerHTML = (extraManifest?.track_c || []).map((it) => `
       <figure class="tbc-card" data-lightbox="${it.src}" data-lb-title="Track C · ${short(it.title)}" data-lb-sub="${it.sub}">
         <img src="${it.src}" alt="${short(it.title)}" loading="lazy">
-        <figcaption><span>${short(it.title)}</span><span class="tag-pill amber">exo ↔ ego</span></figcaption>
+        <figcaption><span>${short(it.title)}</span><span class="tag">exo ↔ ego</span></figcaption>
       </figure>
     `).join("");
   }
@@ -1199,24 +1079,21 @@ function initQualitative(extraManifest) {
   }
 }
 
-/* ============================================================
-   UNSEEN-DOMAIN RADAR
-============================================================ */
 const RADAR_DOMAINS = [
   "Real (L2)", "Top", "Sports", "Unreal", "Vehicles", "Legged", "Arms",
   "Vacuums", "Pets", "Wild", "Fish", "Birds", "Drones",
 ];
 
 const RADAR_MODELS = [
-  { name: "EgoRay (Ours)", mean: 77.7, color: "#059669", fill: "rgba(5,150,105,0.18)", width: 2.4, primary: true,
+  { name: "EgoRay (Ours)", mean: 77.7, color: "#1a9769", fill: "rgba(26,151,105,0.14)", width: 2.4, primary: true,
     vals: [96.4, 99.7, 85.7, 88.6, 84.9, 90.3, 64.6, 94.1, 98.7, 55.9, 46.4, 49.5, 55.0] },
-  { name: "EgoRay-ZS", mean: 58.7, color: "#d97706", fill: "rgba(217,119,6,0.08)", width: 1.7, primary: false,
+  { name: "EgoRay-ZS", mean: 58.7, color: "#ce811e", fill: "rgba(206,129,30,0.06)", width: 1.7, primary: false,
     vals: [91.1, 83.9, 60.6, 70.5, 50.5, 81.2, 47.1, 88.4, 95.5, 28.3, 14.7, 25.8, 25.4] },
-  { name: "Pi3X", mean: 50.1, color: "#7c3aed", fill: "rgba(124,58,237,0.05)", width: 1.4, primary: false,
+  { name: "Pi3X", mean: 50.1, color: "#846fc6", fill: "none", width: 1.4, primary: false,
     vals: [83.9, 90.9, 39.4, 58.4, 39.2, 69.7, 23.7, 88.7, 92.8, 23.0, 13.1, 21.5, 7.3] },
-  { name: "MapAnything", mean: 49.6, color: "#0284c7", fill: "rgba(2,132,199,0.05)", width: 1.4, primary: false,
+  { name: "MapAnything", mean: 49.6, color: "#4381cf", fill: "none", width: 1.4, primary: false,
     vals: [79.7, 84.5, 48.9, 56.4, 51.6, 70.3, 29.9, 77.1, 89.8, 16.9, 9.1, 13.7, 17.6] },
-  { name: "VGGT", mean: 35.9, color: "#64748b", fill: "rgba(100,116,139,0.04)", width: 1.2, primary: false,
+  { name: "VGGT", mean: 35.9, color: "#85817a", fill: "none", width: 1.2, primary: false,
     vals: [78.3, 44.5, 25.3, 42.8, 25.7, 58.7, 15.0, 69.1, 71.6, 7.9, 8.6, 10.5, 8.2] },
 ];
 
@@ -1241,15 +1118,15 @@ function initRadar() {
     let html = "";
     for (const lv of [20, 40, 60, 80, 100]) {
       const pts = RADAR_DOMAINS.map((_, i) => pt(i, lv).map((n) => n.toFixed(1)).join(",")).join(" ");
-      html += `<polygon points="${pts}" fill="none" stroke="#e8edf3" stroke-width="${lv === 100 ? 1.2 : 1}"/>`;
+      html += `<polygon points="${pts}" fill="none" stroke="#e8e5dd" stroke-width="${lv === 100 ? 1.2 : 1}"/>`;
       if (lv === 40 || lv === 80) {
-        html += `<text x="${cx + 4}" y="${(cy - (lv / 100) * R + 10).toFixed(1)}" font-size="9.5" fill="#a3afbf" font-family="JetBrains Mono Variable, monospace">${lv}</text>`;
+        html += `<text x="${cx + 4}" y="${(cy - (lv / 100) * R + 10).toFixed(1)}" font-size="9.5" fill="#a8a399" font-family="JetBrains Mono Variable, monospace">${lv}</text>`;
       }
     }
     for (let i = 0; i < N; i++) {
       const [x2, y2] = pt(i, 100);
       const isH = i === hoverIdx;
-      html += `<line x1="${cx}" y1="${cy}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${isH ? "#0284c7" : "#e8edf3"}" stroke-width="${isH ? 1.6 : 1}"/>`;
+      html += `<line x1="${cx}" y1="${cy}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${isH ? "#1b1c1f" : "#e8e5dd"}" stroke-width="${isH ? 1.6 : 1}"/>`;
     }
     for (let m = RADAR_MODELS.length - 1; m >= 0; m--) {
       if (!visible[m]) continue;
@@ -1269,7 +1146,7 @@ function initRadar() {
       const ly = cy + (R + 20) * Math.sin(a);
       const anchor = Math.abs(Math.cos(a)) < 0.18 ? "middle" : Math.cos(a) > 0 ? "start" : "end";
       const isH = i === hoverIdx;
-      html += `<text x="${lx.toFixed(1)}" y="${(ly + 4).toFixed(1)}" text-anchor="${anchor}" font-size="11" font-weight="${isH ? 700 : 600}" fill="${isH ? "#0284c7" : "#475569"}" style="cursor:pointer" data-axis="${i}">${RADAR_DOMAINS[i]}</text>`;
+      html += `<text x="${lx.toFixed(1)}" y="${(ly + 4).toFixed(1)}" text-anchor="${anchor}" font-size="11" font-weight="${isH ? 700 : 600}" fill="${isH ? "#1b1c1f" : "#55575d"}" style="cursor:pointer" data-axis="${i}">${RADAR_DOMAINS[i]}</text>`;
       const [hx, hy] = pt(i, 100);
       html += `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="16" fill="transparent" style="cursor:pointer" data-axis="${i}"/>`;
     }
@@ -1319,9 +1196,6 @@ function initRadar() {
   updateTooltip();
 }
 
-/* ============================================================
-   TABS, SCROLL SPY, BIBTEX, REVEAL
-============================================================ */
 function initBenchmarkTabs() {
   const btns = document.querySelectorAll("#benchTabBar .tab-btn");
   const panels = document.querySelectorAll("#results .tab-panel");
@@ -1454,9 +1328,6 @@ function initScrollEffects() {
   }
 }
 
-/* ============================================================
-   BOOT
-============================================================ */
 async function boot() {
   let extraManifest = null;
   try {

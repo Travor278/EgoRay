@@ -1,9 +1,12 @@
-// Canvas 2D point-cloud viewer used when WebGL is unavailable. Same interface as EgoRay3DViewer.
-const RGB_WEARER = [16, 185, 129];
-const RGB_OTHER = [239, 68, 68];
-const MAX_POINTS = 80000;
+import { PALETTE, LOOK, CloudRaster, loadCloud } from "./cloudfx.js?v=20261226a";
+
 const FOV = (44 * Math.PI) / 180;
 const NEAR = 0.05;
+const QUALITY = [
+  { dpr: 1.5, keep: 1 },
+  { dpr: 1.25, keep: 1 },
+  { dpr: 1, keep: 0.5 },
+];
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -21,7 +24,6 @@ export class SoftCloudViewer {
     this.labelsEl = labelsEl;
     this.statusEl = statusEl;
     this.onPinSelect = onPinSelect;
-    this.cache = new Map();
     this.state = {
       redDots: true,
       tint: true,
@@ -29,10 +31,9 @@ export class SoftCloudViewer {
       ray: true,
       includeEgo: true,
       autoOrbit: true,
-      pointSize: 3.6,
     };
     this.currentMeta = null;
-    this.cloud = null;
+    this.scene = null;
     this.pins = [];
     this.highlightedId = null;
     this.loadSeq = 0;
@@ -41,6 +42,12 @@ export class SoftCloudViewer {
     this.sph = { r: 4, az: 0, el: 0.3 };
     this.dragging = false;
     this.t = 0;
+    this.quality = 0;
+    this.ms = 0;
+    this.frames = 0;
+    this.slow = 0;
+    this.nextAt = 0;
+    this.dirty = true;
 
     this.canvas = document.createElement("canvas");
     this.canvas.style.display = "block";
@@ -48,15 +55,14 @@ export class SoftCloudViewer {
     this.canvas.style.height = "100%";
     this.hostEl.appendChild(this.canvas);
     this.ctx = this.canvas.getContext("2d");
-    this.layer = document.createElement("canvas");
-    this.layerCtx = this.layer.getContext("2d");
-    this.buf = null;
+    this.raster = new CloudRaster();
 
     this._bindPointer();
     this._inView = true;
     if (typeof IntersectionObserver !== "undefined") {
       this._io = new IntersectionObserver((es) => {
         this._inView = es.some((e) => e.isIntersecting);
+        this.dirty = true;
       }, { threshold: 0.01 });
       this._io.observe(this.hostEl);
     }
@@ -81,17 +87,21 @@ export class SoftCloudViewer {
       ly = e.clientY;
       this.sph.az -= dx * 0.008;
       this.sph.el = clamp(this.sph.el + dy * 0.008, -0.2, 1.48);
+      this.dirty = true;
     });
     const end = () => { this.dragging = false; };
     c.addEventListener("pointerup", end);
     c.addEventListener("pointercancel", end);
-    c.addEventListener("wheel", (e) => {
+    const onWheel = (e) => {
       if (!this.currentMeta) return;
       e.preventDefault();
       this.fly = null;
       const r0 = this.currentMeta.orbit_r;
       this.sph.r = clamp(this.sph.r * Math.exp(e.deltaY * 0.0012), Math.max(0.25, r0 * 0.22), Math.max(4, r0 * 3.2));
-    }, { passive: false });
+      this.dirty = true;
+    };
+    c.addEventListener("wheel", onWheel, { passive: false });
+    this.labelsEl.addEventListener("wheel", onWheel, { passive: false });
   }
 
   _eye() {
@@ -108,11 +118,13 @@ export class SoftCloudViewer {
     const d = sub(eye, target);
     const r = Math.hypot(d[0], d[1], d[2]) || 1;
     this.sph = { r, az: Math.atan2(d[0], d[2]), el: Math.asin(clamp(d[1] / r, -1, 1)) };
+    this.dirty = true;
   }
 
   setOption(key, value) {
     this.state[key] = value;
-    if (key === "tint" || key === "includeEgo") this._buildColors();
+    if (key === "tint" || key === "includeEgo") this._build();
+    this.dirty = true;
   }
 
   flyToPreset(preset = "default") {
@@ -152,6 +164,7 @@ export class SoftCloudViewer {
   highlightCandidate(candId) {
     this.highlightedId = candId;
     for (const p of this.pins) p.el.classList.toggle("highlighted", candId !== null && p.candId === candId);
+    this.dirty = true;
   }
 
   async loadScene(tag) {
@@ -159,57 +172,24 @@ export class SoftCloudViewer {
     this.statusEl.textContent = "Loading 3D point cloud…";
     this.statusEl.classList.remove("hidden");
     try {
-      let entry = this.cache.get(tag);
-      if (!entry) {
-        const [mRes, bRes] = await Promise.all([fetch(`./assets/scenes/${tag}.json`), fetch(`./assets/scenes/${tag}.bin`)]);
-        if (!mRes.ok || !bRes.ok) throw new Error("Failed to fetch 3D scene");
-        const meta = await mRes.json();
-        const buf = await bRes.arrayBuffer();
-        const n = meta.n_points;
-        const qpos = new Int16Array(buf, meta.offsets.pos, n * 3);
-        const rgb = new Uint8Array(buf, meta.offsets.rgb, n * 3);
-        const view = new Uint8Array(buf, meta.offsets.view, n);
-        const cand = new Int16Array(buf, meta.offsets.cand, n);
-        let nCand = 0;
-        for (let i = 0; i < n; i++) if (cand[i] >= 0) nCand++;
-        const stride = Math.max(1, Math.ceil((n - nCand) / Math.max(1, MAX_POINTS - nCand)));
-        const keep = [];
-        for (let i = 0; i < n; i++) if (cand[i] >= 0 || i % stride === 0) keep.push(i);
-        const m = keep.length;
-        const pos = new Float32Array(m * 3);
-        const mn = meta.pos_quant.min, sc = meta.pos_quant.scale;
-        const kRgb = new Uint8Array(m * 3), kView = new Uint8Array(m), kCand = new Int16Array(m);
-        for (let k = 0; k < m; k++) {
-          const i = keep[k], i3 = i * 3, k3 = k * 3;
-          pos[k3] = mn[0] + (qpos[i3] + 32768) * sc[0];
-          pos[k3 + 1] = mn[1] + (qpos[i3 + 1] + 32768) * sc[1];
-          pos[k3 + 2] = mn[2] + (qpos[i3 + 2] + 32768) * sc[2];
-          kRgb[k3] = rgb[i3];
-          kRgb[k3 + 1] = rgb[i3 + 1];
-          kRgb[k3 + 2] = rgb[i3 + 2];
-          kView[k] = view[i];
-          kCand[k] = cand[i];
-        }
-        entry = { meta, pos, rgb: kRgb, view: kView, cand: kCand, count: m };
-        this.cache.set(tag, entry);
-      }
+      const scene = await loadCloud(tag);
       if (token !== this.loadSeq) return null;
-      this._mount(entry);
+      this._mount(scene);
       this.statusEl.classList.add("hidden");
-      return entry.meta;
+      return scene.meta;
     } catch (err) {
       if (token === this.loadSeq) this.statusEl.textContent = "3D scene load error: " + err.message;
       return null;
     }
   }
 
-  _mount(entry) {
-    this.cloud = entry;
-    this.currentMeta = entry.meta;
+  _mount(scene) {
+    this.scene = scene;
+    this.currentMeta = scene.meta;
     this.fly = null;
     this.highlightedId = null;
-    this._buildColors();
-    this._setView(entry.meta.init_eye.map((v) => v * 1.1), [0, 0, 0]);
+    this._build();
+    this._setView(scene.meta.init_eye.map((v) => v * 1.1), [0, 0, 0]);
 
     this.labelsEl.innerHTML = "";
     this.pins = [];
@@ -232,9 +212,9 @@ export class SoftCloudViewer {
       this.labelsEl.appendChild(el);
       this.pins.push({ pos, el, groupKey, candId });
     };
-    const meta = entry.meta;
-    addPin(meta.exo_cam.origin, "Exo cam", "exo", "cameras");
-    addPin(meta.ego_cam.origin, "Ego cam", "ego", "cameras");
+    const meta = scene.meta;
+    addPin(meta.exo_cam.origin, "Exo", "exo", "cameras");
+    addPin(meta.ego_cam.origin, "Ego", "ego", "cameras");
     const w = meta.candidates.find((c) => c.is_wearer && c.pos);
     if (w) addPin(w.pos, `Wearer #${w.id}`, "wearer", "ray", w.id);
     for (const c of meta.candidates) {
@@ -243,47 +223,27 @@ export class SoftCloudViewer {
     }
   }
 
-  _buildColors() {
-    const e = this.cloud;
-    if (!e) return;
-    const { rgb, view, cand, count, meta } = e;
-    const col = new Uint32Array(count);
-    for (let i = 0; i < count; i++) {
-      if (!this.state.includeEgo && view[i] !== 0) {
-        col[i] = 0;
-        continue;
-      }
-      const i3 = i * 3;
-      let r = rgb[i3], g = rgb[i3 + 1], b = rgb[i3 + 2];
-      if (this.state.tint && cand[i] >= 0) {
-        const t = cand[i] === meta.wearer ? RGB_WEARER : RGB_OTHER;
-        const a = cand[i] === meta.wearer ? 0.52 : 0.42;
-        r = r * (1 - a) + t[0] * a;
-        g = g * (1 - a) + t[1] * a;
-        b = b * (1 - a) + t[2] * a;
-      }
-      const m = (r + g + b) / 3;
-      r = clamp(m + (r - m) * 1.18, 0, 255) | 0;
-      g = clamp(m + (g - m) * 1.18, 0, 255) | 0;
-      b = clamp(m + (b - m) * 1.18, 0, 255) | 0;
-      col[i] = (255 << 24) | (b << 16) | (g << 8) | r;
-    }
-    e.col32 = col;
+  _build() {
+    if (!this.scene) return;
+    this.raster.build(this.scene, {
+      tint: this.state.tint,
+      includeEgo: this.state.includeEgo,
+      keep: QUALITY[this.quality].keep,
+    });
+    this.dirty = true;
   }
 
   _resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+    const dpr = Math.min(window.devicePixelRatio || 1, QUALITY[this.quality].dpr);
     const cssW = Math.max(10, this.hostEl.clientWidth);
     const cssH = Math.max(10, this.hostEl.clientHeight);
-    const pw = Math.round(cssW * dpr), ph = Math.round(cssH * dpr);
-    if (this.buf && this.buf.pw === pw && this.buf.ph === ph) return this.buf;
-    this.canvas.width = pw;
-    this.canvas.height = ph;
-    this.layer.width = pw;
-    this.layer.height = ph;
-    const img = this.layerCtx.createImageData(pw, ph);
-    this.buf = { pw, ph, cssW, cssH, dpr, img, px: new Uint32Array(img.data.buffer), z: new Float32Array(pw * ph) };
-    return this.buf;
+    const B = this.raster.resize(cssW, cssH, dpr);
+    if (this.canvas.width !== B.pw || this.canvas.height !== B.ph) {
+      this.canvas.width = B.pw;
+      this.canvas.height = B.ph;
+      this.dirty = true;
+    }
+    return B;
   }
 
   _camera(eye, target, cssW, cssH) {
@@ -317,8 +277,9 @@ export class SoftCloudViewer {
     requestAnimationFrame((t) => this._loop(t));
     const dt = Math.min(0.1, Math.max(0, (now - this._last) / 1000));
     this._last = now;
-    if (!this._inView || !this.cloud || document.hidden) return;
+    if (!this._inView || !this.raster.draw || document.hidden) return;
     this.t += dt;
+    const B = this._resize();
 
     let eye, target;
     if (this.fly) {
@@ -330,96 +291,127 @@ export class SoftCloudViewer {
         this._setView(this.fly.e1, this.fly.t1);
         this.fly = null;
       }
+      this.dirty = true;
     } else {
-      if (this.state.autoOrbit && !this.dragging) this.sph.az += dt * 0.06;
+      if (this.state.autoOrbit && !this.dragging) {
+        this.sph.az += dt * 0.06;
+        this.dirty = true;
+      }
       eye = this._eye();
       target = this.target;
     }
-    this._render(eye, target);
+    if (!this.dirty || now < this.nextAt) return;
+    this.dirty = false;
+    const t0 = performance.now();
+    this._render(eye, target, B);
+    this.ms = performance.now() - t0;
+    this.nextAt = now + this.ms * 1.5;
+    this.frames++;
+    if (this.frames <= 12) return;
+    if (this.ms > 24) this.slow++;
+    if (this.frames < 32) return;
+    if (this.slow >= 14 && this.quality < QUALITY.length - 1) {
+      this.quality++;
+      this._build();
+    }
+    this.frames = 0;
+    this.slow = 0;
   }
 
-  _render(eye, target) {
-    const B = this._resize();
-    const { pw, ph, cssW, cssH, dpr, img, px, z } = B;
+  _grid(cam, meta) {
     const ctx = this.ctx;
-    const cam = this._camera(eye, target, cssW, cssH);
-    const { pos, col32, count, meta } = this.cloud;
-
-    px.fill(0);
-    z.fill(1e9);
-    const fx = cam.f[0], fy = cam.f[1], fz = cam.f[2];
-    const rx = cam.r[0], ry = cam.r[1], rz = cam.r[2];
-    const ux = cam.u[0], uy = cam.u[1], uz = cam.u[2];
-    const ex = eye[0], ey = eye[1], ez = eye[2];
-    const flP = cam.fl * dpr, cxP = cam.cx * dpr, cyP = cam.cy * dpr;
-    const rad = Math.max(1, Math.round(this.state.pointSize * 0.4 * dpr));
-    const rr = rad * rad + rad;
-    for (let i = 0; i < count; i++) {
-      const c = col32[i];
-      if (!c) continue;
-      const i3 = i * 3;
-      const dx = pos[i3] - ex, dy = pos[i3 + 1] - ey, dz = pos[i3 + 2] - ez;
-      const zz = dx * fx + dy * fy + dz * fz;
-      if (zz <= NEAR) continue;
-      const k = flP / zz;
-      const sx = (cxP + (dx * rx + dy * ry + dz * rz) * k) | 0;
-      const sy = (cyP - (dx * ux + dy * uy + dz * uz) * k) | 0;
-      if (sx < rad || sx >= pw - rad || sy < rad || sy >= ph - rad) continue;
-      for (let oy = -rad; oy <= rad; oy++) {
-        const row = (sy + oy) * pw + sx;
-        for (let ox = -rad; ox <= rad; ox++) {
-          if (ox * ox + oy * oy > rr) continue;
-          const idx = row + ox;
-          if (zz < z[idx]) {
-            z[idx] = zz;
-            px[idx] = c;
-          }
-        }
+    const gs = Math.max(meta.orbit_r * 1.45, 2.5) / 2;
+    const yf = meta.y_floor;
+    const tilt = clamp((Math.abs(cam.eye[1] - yf) / (Math.hypot(cam.eye[0], cam.eye[1] - yf, cam.eye[2]) || 1) - 0.05) / 0.2, 0, 1);
+    if (tilt <= 0) return;
+    const N = 10, S = 12;
+    const paths = Array.from({ length: 6 }, () => []);
+    for (let k = -N; k <= N; k++) {
+      const o = (k / N) * gs;
+      for (let j = 0; j < S * 2; j++) {
+        const u0 = (j / S - 1) * gs, u1 = ((j + 1) / S - 1) * gs;
+        const um = (u0 + u1) / 2;
+        const a = 1 - clamp((Math.hypot(o, um) / gs - 0.3) / 0.68, 0, 1);
+        if (a <= 0.02) continue;
+        const b = Math.min(5, Math.floor(a * a * 6));
+        const s1 = this._seg(cam, [u0, yf, o], [u1, yf, o]);
+        if (s1) paths[b].push(s1);
+        const s2 = this._seg(cam, [o, yf, u0], [o, yf, u1]);
+        if (s2) paths[b].push(s2);
       }
     }
-    this.layerCtx.putImageData(img, 0, 0);
+    ctx.strokeStyle = PALETTE.grid;
+    ctx.lineWidth = 0.8;
+    for (let b = 0; b < 6; b++) {
+      if (!paths[b].length) continue;
+      ctx.globalAlpha = (0.14 + 0.62 * ((b + 0.5) / 6)) * tilt;
+      ctx.beginPath();
+      for (const s of paths[b]) {
+        ctx.moveTo(s[0][0], s[0][1]);
+        ctx.lineTo(s[1][0], s[1][1]);
+      }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  _render(eye, target, B) {
+    const { pw, ph, cssW, cssH, dpr } = B;
+    const ctx = this.ctx;
+    const cam = this._camera(eye, target, cssW, cssH);
+    const meta = this.currentMeta;
+    const R = meta.orbit_r || 3;
+    const slack = R * 0.004;
+    const d = sub(eye, target);
+
+    this.raster.render(cam, Math.hypot(d[0], d[1], d[2]), R);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, pw, ph);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
+    this._grid(cam, meta);
+    this.raster.compose(ctx);
 
-    // floor grid
-    const gs = Math.max(meta.orbit_r * 1.45, 2.5) / 2;
-    const yf = meta.y_floor;
-    ctx.lineWidth = 1;
-    for (let k = -7; k <= 7; k++) {
-      const o = (k / 7) * gs;
-      ctx.strokeStyle = k === 0 ? "rgba(203,213,225,0.9)" : "rgba(226,232,240,0.9)";
-      ctx.beginPath();
-      for (const [a, b] of [[[-gs, yf, o], [gs, yf, o]], [[o, yf, -gs], [o, yf, gs]]]) {
-        const s = this._seg(cam, a, b);
-        if (s) { ctx.moveTo(s[0][0], s[0][1]); ctx.lineTo(s[1][0], s[1][1]); }
-      }
-      ctx.stroke();
-    }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(this.layer, 0, 0);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    const line = (a, b, color, width, alpha = 1) => {
+    const line = (a, b, color, width, alpha = 1, dash = null) => {
       const s = this._seg(cam, a, b);
       if (!s) return;
-      ctx.globalAlpha = alpha;
+      const [p, q] = s;
+      const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      const steps = Math.max(1, Math.min(160, Math.ceil(len / 6)));
+      const ip = 1 / p[2], iq = 1 / q[2];
       ctx.strokeStyle = color;
       ctx.lineWidth = width;
-      ctx.beginPath();
-      ctx.moveTo(s[0][0], s[0][1]);
-      ctx.lineTo(s[1][0], s[1][1]);
-      ctx.stroke();
+      ctx.setLineDash(dash || []);
+      let run = 0, state = null;
+      const flush = (end) => {
+        const t0 = run / steps, t1 = end / steps;
+        ctx.globalAlpha = alpha * (state ? LOOK.hidden : 1);
+        ctx.beginPath();
+        ctx.moveTo(p[0] + (q[0] - p[0]) * t0, p[1] + (q[1] - p[1]) * t0);
+        ctx.lineTo(p[0] + (q[0] - p[0]) * t1, p[1] + (q[1] - p[1]) * t1);
+        ctx.stroke();
+      };
+      for (let i = 0; i < steps; i++) {
+        const t = (i + 0.5) / steps;
+        const h = this.raster.hidden(p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, 1 / (ip + (iq - ip) * t), slack);
+        if (state === null) state = h;
+        if (h !== state) {
+          flush(i);
+          run = i;
+          state = h;
+        }
+      }
+      flush(steps);
       ctx.globalAlpha = 1;
+      ctx.setLineDash([]);
     };
-    const dotAt = (p, fill, r, ring = "#ffffff") => {
+    const dotAt = (p, fill, r, rim = 1.4) => {
       const q = this._proj(cam, p);
       if (!q) return null;
       ctx.beginPath();
-      ctx.arc(q[0], q[1], r + 1.6, 0, Math.PI * 2);
-      ctx.fillStyle = ring;
+      ctx.arc(q[0], q[1], r + rim, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffffff";
       ctx.fill();
       ctx.beginPath();
       ctx.arc(q[0], q[1], r, 0, Math.PI * 2);
@@ -429,11 +421,11 @@ export class SoftCloudViewer {
     };
 
     if (this.state.cameras) {
-      for (const [spec, color] of [[meta.exo_cam, "#0284c7"], [meta.ego_cam, "#d97706"]]) {
+      for (const [spec, color] of [[meta.exo_cam, PALETTE.exo], [meta.ego_cam, PALETTE.ego]]) {
         const o = spec.origin, cs = spec.corners;
         const pc = cs.map((c) => this._proj(cam, c));
         if (pc.every(Boolean)) {
-          ctx.globalAlpha = 0.1;
+          ctx.globalAlpha = LOOK.planeFill;
           ctx.fillStyle = color;
           ctx.beginPath();
           ctx.moveTo(pc[0][0], pc[0][1]);
@@ -443,22 +435,18 @@ export class SoftCloudViewer {
           ctx.globalAlpha = 1;
         }
         for (let i = 0; i < 4; i++) {
-          line(o, cs[i], color, 1.6);
-          line(cs[i], cs[(i + 1) % 4], color, 1.6);
+          line(o, cs[i], color, LOOK.frustumPx);
+          line(cs[i], cs[(i + 1) % 4], color, LOOK.frustumPx);
         }
-        const mid = lerp3(cs[0], cs[1], 0.5);
-        line(mid, spec.tip, color, 1.6);
-        dotAt(o, color, 3.4);
+        line(lerp3(cs[0], cs[1], 0.5), spec.tip, color, LOOK.frustumPx);
       }
     }
 
-    if (this.state.ray) {
-      const s = meta.ray.start, e = meta.ray.end;
-      line(s, e, "#f59e0b", 7, 0.16);
-      line(s, e, "#d97706", 2.2);
-      const u1 = (this.t * 0.32) % 1, u2 = (u1 + 0.5) % 1;
-      dotAt(lerp3(s, e, u1), "#f59e0b", 3.2);
-      dotAt(lerp3(s, e, u2), "#10b981", 2.6);
+    if (this.state.ray) line(meta.ray.start, meta.ray.end, PALETTE.ego, LOOK.rayPx);
+
+    if (this.state.cameras) {
+      dotAt(meta.exo_cam.origin, PALETTE.exo, 2.8);
+      dotAt(meta.ego_cam.origin, PALETTE.ego, 2.8);
     }
 
     const showW = this.state.ray || this.state.redDots;
@@ -466,35 +454,33 @@ export class SoftCloudViewer {
       if (!c.pos) continue;
       if (c.is_wearer) {
         if (!showW) continue;
-        const q = dotAt(c.pos, "#059669", 4.6);
+        const q = dotAt(c.pos, PALETTE.wear, 3.2);
         if (q) {
-          const ph2 = (this.t * 0.6) % 1;
-          ctx.globalAlpha = 0.85 * (1 - ph2);
-          ctx.strokeStyle = "#10b981";
-          ctx.lineWidth = 1.8;
           ctx.beginPath();
-          ctx.arc(q[0], q[1], 9 + ph2 * 13, 0, Math.PI * 2);
+          ctx.arc(q[0], q[1], 10, 0, Math.PI * 2);
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 3.4;
           ctx.stroke();
-          ctx.globalAlpha = 1;
+          ctx.strokeStyle = PALETTE.wear;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
         }
       } else if (this.state.redDots) {
-        dotAt(c.pos, "#dc2626", 3.6);
+        dotAt(c.pos, PALETTE.other, 2.8);
       }
     }
 
     if (this.highlightedId !== null) {
       const c = meta.candidates.find((x) => x.id === this.highlightedId && x.pos);
       if (c) {
-        const col = c.is_wearer ? "#059669" : "#f43f5e";
-        ctx.setLineDash([5, 4]);
-        line(meta.exo_cam.origin, c.pos, col, 1.4, 0.9);
-        ctx.setLineDash([]);
+        const col = c.is_wearer ? PALETTE.wear : PALETTE.other;
+        line(meta.exo_cam.origin, c.pos, col, 1.2, 0.95, [5, 4]);
         const q = this._proj(cam, c.pos);
         if (q) {
           ctx.strokeStyle = col;
-          ctx.lineWidth = 2;
+          ctx.lineWidth = 1.6;
           ctx.beginPath();
-          ctx.arc(q[0], q[1], 13, 0, Math.PI * 2);
+          ctx.arc(q[0], q[1], 14, 0, Math.PI * 2);
           ctx.stroke();
         }
       }
@@ -506,7 +492,7 @@ export class SoftCloudViewer {
       if (p.groupKey === "ray" && !showW) show = false;
       if (p.groupKey === "redDots" && !this.state.redDots) show = false;
       const q = show ? this._proj(cam, p.pos) : null;
-      if (!q || q[0] < -40 || q[0] > cssW + 40 || q[1] < 40 || q[1] > cssH - 56) {
+      if (!q || q[0] < 6 || q[0] > cssW - 6 || q[1] < 12 || q[1] > cssH - 12) {
         p.el.style.display = "none";
         continue;
       }
