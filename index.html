@@ -8,19 +8,19 @@
   <meta property="og:title" content="Who Is Ego? — EgoRay &amp; FindEgo-1M">
   <meta property="og:description" content="Scaling cross-view camera wearer identification and segmentation beyond humans via 3D epipole geometry.">
   <meta property="og:type" content="website">
-  <link rel="icon" type="image/svg+xml" href="./assets/icon-eye.svg">
-  <link rel="icon" type="image/png" sizes="32x32" href="./assets/icon-eye-32.png">
-  <link rel="apple-touch-icon" sizes="180x180" href="./assets/icon-eye-180.png">
+  <link rel="icon" type="image/svg+xml" href="./assets/icon-ray.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="./assets/icon-ray-32.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/icon-ray-180.png">
 
   <meta name="theme-color" content="#fbfaf7">
   <link rel="preload" href="./assets/fonts/newsreader-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/fonts/jbmono-latin.woff2" as="font" type="font/woff2" crossorigin>
   <script>
-    window.sceneBoot = { tag: "egohumans", files: ["json", "bin"].map((ext) => fetch(`./assets/scenes/egohumans.${ext}?v=20261227a`)) };
+    window.sceneBoot = { tag: "egohumans", files: ["json", "bin"].map((ext) => fetch(`./assets/scenes/egohumans.${ext}?v=20261227b`)) };
   </script>
-  <link rel="stylesheet" href="./style.css?v=20261227a">
-  <link rel="modulepreload" href="./cloudfx.js?v=20261227a">
+  <link rel="stylesheet" href="./style.css?v=20261227b">
+  <link rel="modulepreload" href="./cloudfx.js?v=20261227b">
   <link rel="modulepreload" href="./vendor/three/three.module.min.js">
 
 </head>
@@ -34,9 +34,9 @@
       <symbol id="i-box" viewBox="0 0 24 24"><path d="M20.5 7.6 12 3 3.5 7.6v8.8L12 21l8.5-4.6z"/><path d="M3.8 7.8 12 12.3l8.2-4.5M12 12.3V21"/></symbol>
       <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/></symbol>
       <symbol id="i-ext" viewBox="0 0 24 24"><path d="M8 16 16 8M9.5 8H16v6.5"/></symbol>
-      <symbol id="i-cam" viewBox="0 0 24 24"><path d="M3.5 8.5A2 2 0 0 1 5.5 6.5h2l1.6-2.2h5.8l1.6 2.2h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.4"/></symbol>
-      <symbol id="i-ray" viewBox="0 0 24 24"><path d="M4 20 15 9"/><path d="M9.5 8.5H15.5V14.5"/><circle cx="19.5" cy="4.5" r="1.9" fill="currentColor" stroke="none"/></symbol>
-      <symbol id="i-orbit" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4.5v4.6h-4.6"/></symbol>
+      <symbol id="i-cam" viewBox="0 0 24 24"><path d="M4 12 13.5 6l7 2.2v9.6l-7 2.2z"/><path d="M13.5 6v14"/></symbol>
+      <symbol id="i-ray" viewBox="0 0 24 24"><path d="M4.5 19.5 19.5 4.5"/><path d="M13.6 4.5h5.9v5.9"/><circle cx="4.5" cy="19.5" r="1.7" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-orbit" viewBox="0 0 24 24"><path d="M5.2 15.5A7.4 7.4 0 0 1 12 5.6a7.4 7.4 0 0 1 6.8 9.9"/><path d="M2.6 12.6l2.5 3.3 3.4-2.3M21.4 12.6l-2.5 3.3-3.4-2.3"/></symbol>
       <symbol id="i-reset" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4.5v4.6h4.6"/></symbol>
       <symbol id="i-full" viewBox="0 0 24 24"><path d="M8.5 3.5H5.5a2 2 0 0 0-2 2v3M15.5 3.5h3a2 2 0 0 1 2 2v3M8.5 20.5h-3a2 2 0 0 1-2-2v-3M15.5 20.5h3a2 2 0 0 0 2-2v-3"/></symbol>
       <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3.5 8.5 4.6L12 12.7 3.5 8.1z"/><path d="m3.5 12.4 8.5 4.6 8.5-4.6"/></symbol>
@@ -50,7 +50,7 @@
   <nav class="top-nav" aria-label="Primary navigation">
     <div class="container container-wide nav-inner">
       <a class="nav-brand" href="#top">
-        <img class="brand-logo" src="./assets/logo-128.png" alt="" width="28" height="28">
+        <img class="brand-logo" src="./assets/egoray-mark.svg" alt="" width="35" height="30">
         <span>EgoRay</span>
       </a>
       <div class="nav-links" id="navLinks">
@@ -71,7 +71,7 @@
   <header class="hero" id="top">
     <div class="container">
       <h1 class="pub-title reveal reveal-mount">
-        <span class="brand">Who Is Ego?</span>
+        <span class="brand">Who Is Ego?<img class="hero-mascot" src="./assets/egoray-mascot.svg" alt="" width="175" height="115"></span>
         <span class="pub-sub">Scaling Cross-View Camera Wearer Identification and Segmentation beyond Humans</span>
       </h1>
 
@@ -987,7 +987,7 @@
 
   <footer>
     <div class="container container-wide foot-inner">
-      <span class="foot-brand"><img src="./assets/logo-128.png" alt="" width="22" height="22">Who Is Ego?</span>
+      <span class="foot-brand"><img src="./assets/egoray-mark.svg" alt="" width="28" height="24">Who Is Ego?</span>
       <nav class="foot-links" aria-label="Project links">
         <a href="https://arxiv.org/abs/2611.34489" target="_blank" rel="noopener">arXiv</a>
         <a href="https://github.com/Travor278/EgoRay" target="_blank" rel="noopener">GitHub</a>
@@ -1013,6 +1013,6 @@
     </div>
   </div>
 
-  <script type="module" src="./main.js?v=20261227a"></script>
+  <script type="module" src="./main.js?v=20261227b"></script>
 </body>
 </html>

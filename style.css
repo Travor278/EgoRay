@@ -194,7 +194,19 @@ img { max-width: 100%; }
 
 .hero { padding: 76px 0 44px; text-align: center; }
 .pub-title { max-width: 1000px; margin: 0 auto; font-family: var(--font-display); font-weight: 500; color: var(--ink); }
-.pub-title .brand { display: block; font-size: clamp(50px, 6.6vw, 92px); line-height: 1; letter-spacing: -0.028em; }
+.pub-title .brand { position: relative; display: inline-block; font-size: clamp(50px, 6.6vw, 92px); line-height: 1; letter-spacing: -0.028em; }
+.hero-mascot {
+  position: absolute; left: calc(100% + 0.1em); bottom: 0.3em;
+  width: 1.9em; height: auto;
+  --tilt: -8deg; --tilt-up: -5deg;
+  transform: rotate(var(--tilt));
+  animation: mascot-swim 6.5s ease-in-out infinite;
+  pointer-events: none; user-select: none;
+}
+@keyframes mascot-swim {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(var(--tilt)); }
+  50% { transform: translate3d(0, -0.075em, 0) rotate(var(--tilt-up)); }
+}
 .pub-sub {
   display: block; max-width: 23em; margin: 22px auto 0;
   font-size: clamp(20px, 2.05vw, 28px); line-height: 1.3; font-weight: 400; letter-spacing: -0.012em;
@@ -255,6 +267,7 @@ img { max-width: 100%; }
 .reveal.in-view { opacity: 1; transform: none; }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
+  .hero-mascot { animation: none; }
   .reveal { opacity: 1 !important; transform: none !important; transition: none !important; }
 }
 
@@ -865,6 +878,9 @@ footer { margin-top: 120px; padding: 26px 0 44px; border-top: 1px solid var(--ru
 @media (max-width: 900px) {
   :root { --gutter: 24px; }
   .nav-links { display: none; }
+  .hero { padding-top: 40px; }
+  .pub-title .brand { display: flex; flex-direction: column-reverse; align-items: center; gap: 14px; }
+  .hero-mascot { position: static; width: 156px; --tilt: -2deg; --tilt-up: 1deg; }
   .section { padding-top: 80px; }
   .sec-head { grid-template-columns: minmax(0, 1fr); row-gap: 16px; margin-bottom: 34px; padding-top: 20px; }
   .section-title { font-size: 34px; }
@@ -904,7 +920,9 @@ footer { margin-top: 120px; padding: 26px 0 44px; border-top: 1px solid var(--ru
 }
 @media (max-width: 600px) {
   :root { --gutter: 20px; }
-  .hero { padding: 44px 0 30px; }
+  .hero { padding: 26px 0 30px; }
+  .pub-title .brand { gap: 10px; }
+  .hero-mascot { width: 142px; }
   .pub-authors { margin-top: 28px; font-size: 15px; }
   .pub-affils { font-size: 12.5px; }
   .pill-btn { height: 38px; padding: 0 13px; font-size: 13px; }
