@@ -20,10 +20,10 @@
     document.documentElement.classList.add("js");
     // If the page script never starts, do not leave scroll-revealed content hidden.
     setTimeout(() => { if (!window.egoReady) document.documentElement.classList.remove("js"); }, 6000);
-    window.sceneBoot = { tag: "egohumans", files: ["json", "bin"].map((ext) => fetch(`./assets/scenes/egohumans.${ext}?v=20261227d`)) };
+    window.sceneBoot = { tag: "egohumans", files: ["json", "bin"].map((ext) => fetch(`./assets/scenes/egohumans.${ext}?v=20261227e`)) };
   </script>
-  <link rel="stylesheet" href="./style.css?v=20261227d">
-  <link rel="modulepreload" href="./cloudfx.js?v=20261227d">
+  <link rel="stylesheet" href="./style.css?v=20261227e">
+  <link rel="modulepreload" href="./cloudfx.js?v=20261227e">
   <link rel="modulepreload" href="./vendor/three/three.module.min.js">
 
 </head>
@@ -539,16 +539,16 @@
           <div class="fig-head"><span class="fig-no">Fig. 3</span><h3>Test-time adaptation</h3></div>
           <span class="tta-legend"><i class="x">&times;</i>before <i class="p">+</i>after <i class="o">&#9675;</i>true</span>
         </div>
-        <div class="tta-strip">
-          <figure class="tta-card" data-lightbox="./assets/adapt/drones.jpg" data-lb-title="Test-time adaptation · balloons and drones (L3)" data-lb-sub="Red × before adaptation, cyan + after, yellow ○ true epipole.">
+        <div class="tta-strip" data-lb-set>
+          <figure class="tta-card" data-lightbox="./assets/adapt/drones.jpg" data-lb-title="Test-time adaptation · balloons and drones (L3)" data-lb-sub="Red × before adaptation, cyan + after, yellow ○ true camera position.">
             <img src="./assets/adapt/drones.jpg" alt="Adaptation on aerial balloons and drones" loading="lazy">
             <figcaption>Balloons &amp; drones<span>L3</span></figcaption>
           </figure>
-          <figure class="tta-card" data-lightbox="./assets/adapt/birds.jpg" data-lb-title="Test-time adaptation · flying birds (L3)" data-lb-sub="Red × before adaptation, cyan + after, yellow ○ true epipole.">
+          <figure class="tta-card" data-lightbox="./assets/adapt/birds.jpg" data-lb-title="Test-time adaptation · flying birds (L3)" data-lb-sub="Red × before adaptation, cyan + after, yellow ○ true camera position.">
             <img src="./assets/adapt/birds.jpg" alt="Adaptation on flying birds" loading="lazy">
             <figcaption>Flying birds<span>L3</span></figcaption>
           </figure>
-          <figure class="tta-card" data-lightbox="./assets/adapt/wild.jpg" data-lb-title="Test-time adaptation · wild herds (L3)" data-lb-sub="Red × before adaptation, cyan + after, yellow ○ true epipole.">
+          <figure class="tta-card" data-lightbox="./assets/adapt/wild.jpg" data-lb-title="Test-time adaptation · wild herds (L3)" data-lb-sub="Red × before adaptation, cyan + after, yellow ○ true camera position.">
             <img src="./assets/adapt/wild.jpg" alt="Adaptation on a dense wild herd" loading="lazy">
             <figcaption>Wild herds<span>L3</span></figcaption>
           </figure>
@@ -602,14 +602,14 @@
         <button type="button" class="filter-pill" data-ds-filter="humans">Humans <span class="cnt">5</span></button>
         <button type="button" class="filter-pill" data-ds-filter="beyond">Beyond humans <span class="cnt">6</span></button>
       </div>
-      <div class="domain-mosaic" id="datasetMosaic"></div>
+      <div class="domain-mosaic" id="datasetMosaic" data-lb-set></div>
 
       <div class="lens-panel reveal">
         <div class="lens-hdr">
           <h3>Real-device lenses</h3>
           <span>8 ego lens profiles</span>
         </div>
-        <div class="lens-grid" id="lensGrid"></div>
+        <div class="lens-grid" id="lensGrid" data-lb-set></div>
       </div>
 
       <div class="cta-row reveal">
@@ -651,22 +651,20 @@
       <div class="tab-panel active" id="qtab-track-a" role="tabpanel">
         <div class="sub-bar">
           <div class="seg-switch" role="tablist" aria-label="Track A views" id="trackASub">
-            <button type="button" class="seg-btn active" data-sub="qa-gallery">Gallery <span class="cnt">20</span></button>
+            <button type="button" class="seg-btn active" data-sub="qa-gallery">Gallery <span class="cnt" id="qualCount"></span></button>
             <button type="button" class="seg-btn" data-sub="qa-compare">vs. 3D models <span class="cnt" id="cmpCount"></span></button>
             <button type="button" class="seg-btn" data-sub="qa-wipe">Before / after <span class="cnt" id="wipeCount"></span></button>
           </div>
         </div>
 
         <div class="sub-panel active" id="qa-gallery">
-          <div class="filter-row" id="qualFilters">
-            <button type="button" class="filter-pill active" data-qfilter="all">All <span class="cnt">20</span></button>
-            <button type="button" class="filter-pill" data-qfilter="real">Real <span class="cnt">5</span></button>
-            <button type="button" class="filter-pill" data-qfilter="extreme">Thermal &amp; sports <span class="cnt">4</span></button>
-            <button type="button" class="filter-pill" data-qfilter="humans">Indoor &amp; outdoor <span class="cnt">4</span></button>
-            <button type="button" class="filter-pill" data-qfilter="l3">Unseen wearers <span class="cnt">7</span></button>
+          <div class="filter-row gal-filters" id="qualFilters" role="group" aria-label="Filter the gallery by camera wearer"></div>
+          <div class="qual-grid" id="qualGrid" data-lb-set></div>
+          <div class="gal-more" id="qualMoreRow" hidden>
+            <button type="button" class="pill-btn more-btn" id="qualMore" aria-expanded="false" aria-controls="qualGrid"><span class="more-label">Show all</span><svg class="ic" aria-hidden="true"><use href="#i-next"/></svg></button>
           </div>
-          <div class="qual-grid" id="qualGrid"></div>
-          <p class="legend-line"><span><i class="lg-mask"></i>predicted wearer</span><span><i class="lg-out"></i>other candidates</span><span><b class="c-cyan">+</b>predicted camera position</span><span><b class="c-gold">&#9675;</b>true camera position</span></p>
+          <p class="legend-line"><span><i class="lg-mask"></i>predicted wearer</span><span><i class="lg-out"></i>other candidates</span><span><b class="c-cyan">+</b>predicted camera position</span><span><b class="c-gold">&#9675;</b>true camera position</span><span><i class="lg-inset"></i>ego view</span></p>
+          <p class="table-note center">Shown: queries EgoRay answers correctly.</p>
         </div>
 
         <div class="sub-panel" id="qa-compare">
@@ -1011,19 +1009,26 @@
 
   <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Image viewer">
     <div class="lightbox-inner">
-      <img id="lightboxImg" alt="Preview">
+      <img id="lightboxImg" alt="">
       <div class="lightbox-bar">
-        <div>
+        <div class="lightbox-text">
           <div class="lightbox-cap" id="lightboxTitle"></div>
           <div class="lightbox-sub" id="lightboxSub"></div>
         </div>
-        <button type="button" class="lightbox-close" id="lightboxClose" aria-label="Close" title="Close (Esc)">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
-        </button>
+        <div class="lightbox-tools">
+          <div class="lightbox-nav" id="lightboxNav" hidden>
+            <button type="button" class="th-btn" id="lightboxPrev" aria-label="Previous image" title="Previous (&larr;)"><svg class="ic" aria-hidden="true"><use href="#i-prev"/></svg></button>
+            <span class="lightbox-count" id="lightboxCount"></span>
+            <button type="button" class="th-btn" id="lightboxNext" aria-label="Next image" title="Next (&rarr;)"><svg class="ic" aria-hidden="true"><use href="#i-next"/></svg></button>
+          </div>
+          <button type="button" class="lightbox-close" id="lightboxClose" aria-label="Close" title="Close (Esc)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+          </button>
+        </div>
       </div>
     </div>
   </div>
 
-  <script type="module" src="./main.js?v=20261227d"></script>
+  <script type="module" src="./main.js?v=20261227e"></script>
 </body>
 </html>

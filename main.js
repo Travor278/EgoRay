@@ -1,4 +1,4 @@
-import { PALETTE, LOOK, CloudRaster, loadCloud, settlePins } from "./cloudfx.js?v=20261227d";
+import { PALETTE, LOOK, CloudRaster, loadCloud, settlePins } from "./cloudfx.js?v=20261227e";
 
 const DEFAULT_SCENES = [
   { tag: "egohumans", title: "Real Humans · Outdoor Tagging", short: "Real Humans", badge: "Real · L2", isReal: true },
@@ -116,22 +116,80 @@ const lightbox = {
   img: $("lightboxImg"),
   title: $("lightboxTitle"),
   sub: $("lightboxSub"),
-  open(src, title, sub = "") {
-    if (!this.el) return;
-    this.img.style.width = "";
+  nav: $("lightboxNav"),
+  count: $("lightboxCount"),
+  set: [],
+  at: 0,
+  seq: 0,
+  size(w, h) {
+    const s = Math.min(1.8, (0.92 * window.innerWidth) / w, (0.76 * window.innerHeight) / h);
+    this.img.style.width = `${Math.round(w * s)}px`;
+  },
+  show(el) {
+    const src = el.getAttribute("data-lightbox");
+    const seq = ++this.seq;
+    const th = el.querySelector("img");
+    const thSrc = th && th.complete && th.naturalWidth ? th.currentSrc || th.src : "";
+    const same = !!thSrc && new URL(thSrc, location.href).pathname === new URL(src, location.href).pathname;
+    // The size comes from the element, or from its own picture when that is the same file: no wait, no jump.
+    let w = Number(el.dataset.lbW), h = Number(el.dataset.lbH);
+    if (!(w && h) && same) {
+      w = th.naturalWidth;
+      h = th.naturalHeight;
+    }
+    this.title.textContent = el.getAttribute("data-lb-title") || "";
+    this.sub.textContent = el.getAttribute("data-lb-sub") || "";
+    this.img.alt = "";
     this.img.onload = () => {
-      const w = this.img.naturalWidth, h = this.img.naturalHeight;
-      const s = Math.min(1.8, (0.92 * window.innerWidth) / w, (0.76 * window.innerHeight) / h);
-      this.img.style.width = `${Math.round(w * s)}px`;
+      if (seq !== this.seq) return;
+      this.img.alt = this.title.textContent;
+      if (!(w && h)) this.size(this.img.naturalWidth, this.img.naturalHeight);
     };
-    this.img.src = src;
-    this.title.textContent = title || "";
-    this.sub.textContent = sub || "";
+    if (w && h) this.size(w, h);
+    const full = new Image();
+    full.src = src;
+    if (w && h && thSrc && !same && !(full.complete && full.naturalWidth)) {
+      // A smaller copy is on the page already: show it at the final size until the full picture has come.
+      this.img.src = thSrc;
+      full.onload = () => {
+        if (seq === this.seq) this.img.src = src;
+      };
+    } else {
+      this.img.src = src;
+    }
+  },
+  // Inside a [data-lb-set] container the pictures that are not filtered out can be paged through.
+  open(el) {
+    if (!this.el) return;
+    const group = el.closest("[data-lb-set]");
+    this.set = group ? Array.from(group.querySelectorAll("[data-lightbox]:not(.hidden):not([data-lb-skip])")) : [];
+    this.at = Math.max(0, this.set.indexOf(el));
+    this.img.style.width = "";
+    this.show(el);
+    this.page();
     this.el.classList.add("open");
     document.body.style.overflow = "hidden";
   },
+  page() {
+    const n = this.set.length;
+    if (this.nav) this.nav.hidden = n < 2;
+    if (n < 2) return;
+    if (this.count) this.count.textContent = `${this.at + 1} / ${n}`;
+    for (const d of [1, -1]) new Image().src = this.set[(this.at + d + n) % n].getAttribute("data-lightbox");
+  },
+  step(d) {
+    const n = this.set.length;
+    if (n < 2 || !this.isOpen()) return;
+    this.at = (this.at + d + n) % n;
+    this.show(this.set[this.at]);
+    this.page();
+  },
+  isOpen() {
+    return !!this.el && this.el.classList.contains("open");
+  },
   close() {
     if (!this.el) return;
+    this.seq++;
     this.el.classList.remove("open");
     document.body.style.overflow = "";
   },
@@ -140,22 +198,36 @@ const lightbox = {
 function initLightbox() {
   const closeBtn = $("lightboxClose");
   if (closeBtn) closeBtn.addEventListener("click", () => lightbox.close());
+  [["lightboxPrev", -1], ["lightboxNext", 1]].forEach(([id, d]) => {
+    const b = $(id);
+    if (b) b.addEventListener("click", () => lightbox.step(d));
+  });
   if (lightbox.el) {
     lightbox.el.addEventListener("click", (e) => {
       if (e.target === lightbox.el) lightbox.close();
     });
+    // A sideways swipe pages, as the arrow keys do.
+    let x0 = 0, y0 = 0;
+    lightbox.el.addEventListener("touchstart", (e) => {
+      x0 = e.changedTouches[0].clientX;
+      y0 = e.changedTouches[0].clientY;
+    }, { passive: true });
+    lightbox.el.addEventListener("touchend", (e) => {
+      const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+      if (Math.abs(dx) > 44 && Math.abs(dx) > 1.6 * Math.abs(dy)) lightbox.step(dx < 0 ? 1 : -1);
+    }, { passive: true });
   }
   document.addEventListener("keydown", (e) => {
+    if (!lightbox.isOpen()) return;
     if (e.key === "Escape") lightbox.close();
+    else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      lightbox.step(e.key === "ArrowRight" ? 1 : -1);
+    }
   });
   document.addEventListener("click", (e) => {
     const target = e.target.closest("[data-lightbox]");
-    if (!target) return;
-    lightbox.open(
-      target.getAttribute("data-lightbox"),
-      target.getAttribute("data-lb-title") || "",
-      target.getAttribute("data-lb-sub") || ""
-    );
+    if (target) lightbox.open(target);
   });
 }
 
@@ -1099,27 +1171,68 @@ function initDatasetSection() {
   }
 }
 
+// Track A gallery. dom: who wears the camera (the viewers' filter); real: a real-data set.
 const QUAL_ITEMS = [
-  { img: "real_gym.jpg", title: "EgoHumans · gym", badge: "Real", cat: "real" },
-  { img: "real_trail.jpg", title: "EgoHumans · trail", badge: "Real", cat: "real" },
-  { img: "v2x_rsu.jpg", title: "V2X-Real · roadside", badge: "Real", cat: "real" },
-  { img: "v2x_v2v.jpg", title: "V2X-Real · car to car", badge: "Real", cat: "real" },
-  { img: "droid_arm.jpg", title: "DROID · robot arm", badge: "Real", cat: "real" },
-  { img: "thermal_rgb2ir.jpg", title: "RGB ego → thermal exo", badge: "IR", cat: "extreme" },
-  { img: "thermal_ir2ir.jpg", title: "Thermal → thermal", badge: "IR", cat: "extreme" },
-  { img: "sports_football.jpg", title: "Football", badge: "L2", cat: "extreme" },
-  { img: "sports_hockey.jpg", title: "Ice hockey", badge: "L2", cat: "extreme" },
-  { img: "indoor_humans.jpg", title: "Indoor room", badge: "L1", cat: "humans" },
-  { img: "nature_forest.jpg", title: "Forest", badge: "L1", cat: "humans" },
-  { img: "city_street.jpg", title: "City street", badge: "L1", cat: "humans" },
-  { img: "unreal_scene.jpg", title: "Unreal scene", badge: "L2", cat: "humans" },
-  { img: "robot_vacuum.jpg", title: "Robot vacuums", badge: "L3", cat: "l3" },
-  { img: "pets_home.jpg", title: "Pets", badge: "L3", cat: "l3" },
-  { img: "wild_savanna.jpg", title: "Savanna herd", badge: "L3", cat: "l3" },
-  { img: "underwater_rov.jpg", title: "Underwater ROVs", badge: "L3", cat: "l3" },
-  { img: "underwater_divers.jpg", title: "Divers", badge: "L1", cat: "l3" },
-  { img: "birds_flock.jpg", title: "Bird flock", badge: "L3", cat: "l3" },
-  { img: "drones_air.jpg", title: "Drones", badge: "L3", cat: "l3" },
+  { img: "eh_lego_a.jpg", title: "EgoHumans · Lego", badge: "Real", dom: "people", real: 1 },
+  { img: "v2x_rsu_b.jpg", title: "V2X-Real · roadside", badge: "Real", dom: "vehicles", real: 1 },
+  { img: "droid_a.jpg", title: "DROID · robot arm", badge: "Real", dom: "robots", real: 1 },
+  { img: "comind_a.jpg", title: "CoMind · kitchen", badge: "Real", dom: "people", real: 1 },
+  { img: "eh_fencing_a.jpg", title: "EgoHumans · fencing", badge: "Real", dom: "people", real: 1 },
+  { img: "v2x_v2v_c.jpg", title: "V2X-Real · car to car", badge: "Real", dom: "vehicles", real: 1 },
+  { img: "eh_tag_b.jpg", title: "EgoHumans · tagging", badge: "Real", dom: "people", real: 1 },
+  { img: "droid_c.jpg", title: "DROID · robot arm", badge: "Real", dom: "robots", real: 1 },
+  { img: "indoor_a.jpg", title: "Indoor · living room", badge: "L1", dom: "people" },
+  { img: "city_a.jpg", title: "City · street", badge: "L1", dom: "people" },
+  { img: "sports_football.jpg", title: "Sports · football", badge: "L2", dom: "people" },
+  { img: "thermal_a.jpg", title: "Thermal exo · RGB ego", badge: "IR", dom: "people" },
+  { img: "vacuum_a.jpg", title: "Robot vacuums", badge: "L3", dom: "robots" },
+  { img: "pets_a.jpg", title: "Pets", badge: "L3", dom: "animals" },
+  { img: "wild_a.jpg", title: "Wildlife · zebras", badge: "L3", dom: "animals" },
+  { img: "uw_a.jpg", title: "Underwater · ROVs", badge: "L3", dom: "underwater" },
+  { img: "birds_a.jpg", title: "Birds · flock", badge: "L3", dom: "air" },
+  { img: "air_a.jpg", title: "Air · skydivers", badge: "L3", dom: "air" },
+  { img: "air_b.jpg", title: "Air · hot-air balloons", badge: "L3", dom: "air" },
+  { img: "uw_b.jpg", title: "Underwater · divers", badge: "L1", dom: "underwater" },
+  { img: "sports_hockey.jpg", title: "Sports · ice hockey", badge: "L2", dom: "people" },
+  { img: "unreal_b.jpg", title: "Unreal · temple plaza", badge: "L2", dom: "people" },
+  { img: "outdoor_a.jpg", title: "Outdoor · riverbank", badge: "L1", dom: "people" },
+  { img: "thermal_b.jpg", title: "Thermal exo and ego", badge: "IR", dom: "people" },
+  { img: "eh_lego_b.jpg", title: "EgoHumans · Lego", badge: "Real", dom: "people", real: 1 },
+  { img: "v2x_rsu_d.jpg", title: "V2X-Real · roadside", badge: "Real", dom: "vehicles", real: 1 },
+  { img: "eh_tag_a.jpg", title: "EgoHumans · tagging", badge: "Real", dom: "people", real: 1 },
+  { img: "v2x_v2v_a.jpg", title: "V2X-Real · car to car", badge: "Real", dom: "vehicles", real: 1 },
+  { img: "comind_b.jpg", title: "CoMind · kitchen", badge: "Real", dom: "people", real: 1 },
+  { img: "eh_fencing_b.jpg", title: "EgoHumans · fencing", badge: "Real", dom: "people", real: 1 },
+  { img: "droid_b.jpg", title: "DROID · robot arm", badge: "Real", dom: "robots", real: 1 },
+  { img: "v2x_rsu_a.jpg", title: "V2X-Real · roadside", badge: "Real", dom: "vehicles", real: 1 },
+  { img: "eh_tag_c.jpg", title: "EgoHumans · tagging", badge: "Real", dom: "people", real: 1 },
+  { img: "v2x_v2v_d.jpg", title: "V2X-Real · car to car", badge: "Real", dom: "vehicles", real: 1 },
+  { img: "eh_lego_c.jpg", title: "EgoHumans · Lego", badge: "Real", dom: "people", real: 1 },
+  { img: "comind_c.jpg", title: "CoMind · kitchen", badge: "Real", dom: "people", real: 1 },
+  { img: "eh_fencing_d.jpg", title: "EgoHumans · fencing", badge: "Real", dom: "people", real: 1 },
+  { img: "v2x_rsu_c.jpg", title: "V2X-Real · roadside", badge: "Real", dom: "vehicles", real: 1 },
+  { img: "eh_tag_d.jpg", title: "EgoHumans · tagging", badge: "Real", dom: "people", real: 1 },
+  { img: "v2x_v2v_b.jpg", title: "V2X-Real · car to car", badge: "Real", dom: "vehicles", real: 1 },
+  { img: "eh_fencing_c.jpg", title: "EgoHumans · fencing", badge: "Real", dom: "people", real: 1 },
+  { img: "indoor_b.jpg", title: "Indoor · lounge", badge: "L1", dom: "people" },
+  { img: "city_b.jpg", title: "City · sidewalk", badge: "L1", dom: "people" },
+  { img: "sports_rugby.jpg", title: "Sports · rugby", badge: "L2", dom: "people" },
+  { img: "thermal_c.jpg", title: "Thermal exo and ego", badge: "IR", dom: "people" },
+  { img: "vacuum_b.jpg", title: "Robot vacuums · study", badge: "L3", dom: "robots" },
+  { img: "pets_b.jpg", title: "Pets · kitchen", badge: "L3", dom: "animals" },
+  { img: "wild_b.jpg", title: "Wildlife · mixed herd", badge: "L3", dom: "animals" },
+  { img: "uw_c.jpg", title: "Underwater · open sea", badge: "L1", dom: "underwater" },
+  { img: "birds_b.jpg", title: "Birds · on a wire", badge: "L3", dom: "air" },
+  { img: "air_c.jpg", title: "Air · skydivers", badge: "L3", dom: "air" },
+  { img: "unreal_a.jpg", title: "Unreal · temple steps", badge: "L2", dom: "people" },
+  { img: "unreal_c.jpg", title: "Unreal · city street", badge: "L2", dom: "people" },
+  { img: "indoor_c.jpg", title: "Indoor · office", badge: "L1", dom: "people" },
+  { img: "city_c.jpg", title: "City · crossing", badge: "L1", dom: "people" },
+  { img: "outdoor_b.jpg", title: "Outdoor · hillside", badge: "L1", dom: "people" },
+  { img: "wild_c.jpg", title: "Wildlife · antelopes", badge: "L3", dom: "animals" },
+  { img: "vacuum_c.jpg", title: "Robot vacuums · lounge", badge: "L3", dom: "robots" },
+  { img: "birds_c.jpg", title: "Birds · open sky", badge: "L3", dom: "air" },
+  { img: "indoor_d.jpg", title: "Indoor · study", badge: "L1", dom: "people" },
 ];
 
 const MARK = {
@@ -1556,6 +1669,117 @@ function createViewer(root, kind, items) {
   };
 }
 
+// Track A gallery: pills by camera wearer (and real data), and a few rows until it is opened.
+function initGallery() {
+  const grid = $("qualGrid"), bar = $("qualFilters"), moreRow = $("qualMoreRow"), more = $("qualMore");
+  if (!grid || !bar || !more) return;
+  const items = QUAL_ITEMS;
+  const base = "./assets/gallery/";
+  const sub = "Green: predicted wearer · cyan +: predicted camera position · yellow ○: true camera position · inset: ego view";
+  grid.innerHTML = items.map((item) => `
+    <figure class="qual-card" data-lightbox="${base}${item.img}" data-lb-w="960" data-lb-h="540" data-lb-title="Track A · ${item.title}" data-lb-sub="${sub}">
+      <img src="${base}t/${item.img}" srcset="${base}t/${item.img} 480w, ${base}${item.img} 960w" sizes="(max-width: 600px) 46vw, (max-width: 1100px) 31vw, 300px" width="480" height="270" alt="${item.title}" loading="lazy" decoding="async">
+      <figcaption><span>${item.title}</span><span class="tag">${item.badge}</span></figcaption>
+    </figure>
+  `).join("");
+  const cards = Array.from(grid.children);
+  const count = $("qualCount");
+  if (count) count.textContent = String(items.length);
+
+  const groups = [
+    { key: "all", label: "All", test: () => true },
+    ...RV_DOMAINS.filter(([k]) => items.some((it) => it.dom === k)).map(([k, label]) => ({ key: k, label, test: (it) => it.dom === k })),
+    { key: "real", label: "Real", test: (it) => !!it.real, rule: true },
+  ];
+  bar.innerHTML = groups.map((g, i) => {
+    const pill = `<button type="button" class="filter-pill${i ? "" : " active"}" data-gal="${g.key}" aria-pressed="${!i}">${g.label} <span class="cnt">${items.filter(g.test).length}</span></button>`;
+    return g.rule ? `<span class="pill-split"><i class="pill-rule" aria-hidden="true"></i>${pill}</span>` : pill;
+  }).join("");
+  const pills = Array.from(bar.querySelectorAll(".filter-pill"));
+
+  const mq2 = window.matchMedia("(max-width: 600px)"), mq3 = window.matchMedia("(max-width: 1100px)");
+  const cols = () => (mq2.matches ? 2 : mq3.matches ? 3 : 4);
+  const label = more.querySelector(".more-label");
+  let group = groups[0], open = false, sizing = 0;
+
+  // mode: "init" and "resize" only lay out; "filter" and "more" also bring the new cards in.
+  const apply = (mode) => {
+    const c = cols(), rows = c > 2 ? 6 : 8;
+    const n = items.filter(group.test).length;
+    // One or two rows more than the limit are simply shown: a button for them would be noise.
+    const lim = n <= c * (rows + 2) ? n : c * rows;
+    const fresh = [];
+    let k = 0;
+    cards.forEach((card, i) => {
+      const match = group.test(items[i]);
+      const on = match && (open || k < lim);
+      if (match) k++;
+      card.toggleAttribute("data-lb-skip", !match);
+      if (on && (mode === "filter" || (mode === "more" && card.hidden))) fresh.push(card);
+      card.hidden = !on;
+      card.classList.remove("fresh");
+    });
+    if (mode === "filter" || mode === "more") {
+      void grid.offsetWidth;
+      cards.forEach((card) => Motion.show(card));
+      if (!Motion.reduced) {
+        fresh.forEach((card, j) => {
+          card.style.setProperty("--k", String(Math.min(j, 15)));
+          card.classList.add("fresh");
+        });
+      }
+    }
+    moreRow.hidden = n <= lim;
+    more.setAttribute("aria-expanded", String(open));
+    label.textContent = open ? "Show fewer" : `Show all ${n}`;
+  };
+  // The grid changes its number of rows: glide to the new height instead of jumping the page below.
+  const settle = () => {
+    clearTimeout(sizing);
+    grid.classList.remove("sizing");
+    grid.style.height = "";
+  };
+  const glide = (h0) => {
+    settle();
+    const h1 = grid.offsetHeight;
+    if (h0 === h1 || Motion.reduced) return;
+    grid.classList.add("sizing");
+    grid.style.height = `${h0}px`;
+    void grid.offsetWidth;
+    grid.style.height = `${h1}px`;
+    sizing = setTimeout(settle, 560);
+  };
+
+  pills.forEach((pill, i) => pill.addEventListener("click", () => {
+    if (groups[i] === group) return;
+    const h0 = grid.offsetHeight;
+    group = groups[i];
+    pills.forEach((b) => {
+      b.classList.toggle("active", b === pill);
+      b.setAttribute("aria-pressed", String(b === pill));
+    });
+    apply("filter");
+    glide(h0);
+  }));
+  more.addEventListener("click", () => {
+    const y0 = more.getBoundingClientRect().top, h0 = grid.offsetHeight;
+    open = !open;
+    apply("more");
+    if (open) glide(h0);
+    else {
+      // Closing: the rows above the button go, so keep the button where the pointer is.
+      settle();
+      window.scrollBy({ top: more.getBoundingClientRect().top - y0, behavior: "instant" });
+    }
+  });
+  [mq2, mq3].forEach((mq) => {
+    if (mq.addEventListener) mq.addEventListener("change", () => apply("resize"));
+  });
+
+  apply("init");
+  Motion.stagger(grid, 55, cols());
+}
+
 function initQualitative(resultsPromise) {
   const tabs = Array.from(document.querySelectorAll("#trackTabs .track-tab"));
   const panels = Array.from(document.querySelectorAll("#qualitative .tab-panel"));
@@ -1611,27 +1835,7 @@ function initQualitative(resultsPromise) {
     });
   });
 
-  const grid = $("qualGrid");
-  if (grid) {
-    grid.innerHTML = QUAL_ITEMS.map((item) => `
-      <figure class="qual-card" data-qcat="${item.cat}" data-lightbox="./assets/qual/${item.img}" data-lb-title="Track A · ${item.title}">
-        <img src="./assets/qual/${item.img}" alt="${item.title}" loading="lazy">
-        <figcaption><span>${item.title}</span><span class="tag">${item.badge}</span></figcaption>
-      </figure>
-    `).join("");
-    Motion.stagger(grid, 55, Motion.gridCols(grid));
-
-    const fBtns = document.querySelectorAll("#qualFilters .filter-pill");
-    fBtns.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const f = btn.dataset.qfilter;
-        fBtns.forEach((b) => b.classList.toggle("active", b === btn));
-        grid.querySelectorAll(".qual-card").forEach((card) => {
-          card.classList.toggle("hidden", f !== "all" && card.dataset.qcat !== f);
-        });
-      });
-    });
-  }
+  initGallery();
 
   const wipeRange = $("wipeRange");
   const wipeClip = $("wipeExoClip");
