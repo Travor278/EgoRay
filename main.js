@@ -1,4 +1,4 @@
-import { PALETTE, LOOK, CloudRaster, loadCloud, settlePins } from "./cloudfx.js?v=20261227c";
+import { PALETTE, LOOK, CloudRaster, loadCloud, settlePins } from "./cloudfx.js?v=20261227d";
 
 const DEFAULT_SCENES = [
   { tag: "egohumans", title: "Real Humans · Outdoor Tagging", short: "Real Humans", badge: "Real · L2", isReal: true },
@@ -1137,6 +1137,10 @@ function shapePath(sh, W, H) {
   return `M${f(x0 * W)} ${f(y0 * H)}H${f(x1 * W)}V${f(y1 * H)}H${f(x0 * W)}Z`;
 }
 
+// Who wears the camera: the examples of a viewer can be narrowed to one of these.
+const RV_DOMAINS = [["people", "People"], ["vehicles", "Vehicles"], ["robots", "Robots"], ["animals", "Animals"], ["underwater", "Underwater"], ["air", "Air"]];
+const RV_ROW = 14;
+
 function createViewer(root, kind, items) {
   if (!root) return null;
   if (!items || !items.length) {
@@ -1173,7 +1177,10 @@ function createViewer(root, kind, items) {
              <div class="rv-panel"></div>
            </aside>`}
     </div>
-    <div class="rv-rail" role="group" aria-label="Examples"></div>`;
+    <div class="rv-browse">
+      <div class="filter-row rv-filters" role="group" aria-label="Filter examples by camera wearer"></div>
+      <div class="rv-rail" role="group" aria-label="Examples"></div>
+    </div>`;
 
   const q = (sel) => root.querySelector(sel);
   const main = q(".rv-main");
@@ -1192,8 +1199,10 @@ function createViewer(root, kind, items) {
   const panel = q(".rv-panel");
   const verdict = q(".rv-verdict");
   const rail = q(".rv-rail");
+  const filters = q(".rv-filters");
   const layersBtn = q(".rv-layers");
   let idx = -1, seq = 0, timers = [], played = false;
+  let shown = items, filter = "all", cur = null;
 
   const later = (ms, fn) => timers.push(setTimeout(fn, Motion.reduced ? 0 : ms));
   const clearTimers = () => {
@@ -1312,8 +1321,8 @@ function createViewer(root, kind, items) {
     clearTimers();
     const my = ++seq;
     q(".rv-title b").textContent = it.title;
-    q(".rv-title span").textContent = it.tag || "";
-    q(".rv-count").textContent = `${idx + 1} / ${items.length}`;
+    q(".rv-title span").textContent = [it.sim ? "Simulated" : "Real", it.tag].filter(Boolean).join(" \u00b7 ");
+    q(".rv-count").textContent = `${idx + 1} / ${shown.length}`;
     const exo = views.exo;
     const W = 1000, H = Math.round((1000 * it.h) / it.w);
     exo.fig.style.setProperty("--ar", `${it.w} / ${it.h}`);
@@ -1361,7 +1370,7 @@ function createViewer(root, kind, items) {
       panel.innerHTML = facts([
         [it.words.length > 1 ? "Category words" : "Category word", it.words.join(", ")],
         ["SAM 3 proposals", String(it.props.length)],
-        ["Angular offset", `${deg1(it.near)}<small>${present ? "&le;" : "&gt;"} &theta;<sup>&#8902;</sup></small>`],
+        ["Angular offset", `${deg1(it.near)}<small>${present ? "&le;" : "&gt;"} &theta;*</small>`],
         ["Answer", present ? `present &middot; IoU ${it.iou.toFixed(2)}` : `absent ${OK}`, "ok"],
       ]);
       start = () => {
@@ -1395,28 +1404,35 @@ function createViewer(root, kind, items) {
       if (my === seq) start();
     });
 
-    Array.from(rail.children).forEach((b, i) => {
-      const on = i === idx;
+    thumbs.forEach((b, i) => {
+      const on = items[i] === it;
       b.classList.toggle("active", on);
       b.setAttribute("aria-pressed", String(on));
-      if (on && rail.scrollWidth > rail.clientWidth) {
-        rail.scrollTo({ left: b.offsetLeft - (rail.clientWidth - b.offsetWidth) / 2, behavior: Motion.reduced ? "auto" : "smooth" });
-      }
+      if (on) centre(b);
     });
-    const next = items[(idx + 1) % items.length];
+    const next = shown[(idx + 1) % shown.length];
     if (next && next !== it) {
       new Image().src = src(next, "exo");
       new Image().src = src(next, "ego");
     }
   }
 
-  function select(i) {
-    const n = items.length;
-    idx = ((i % n) + n) % n;
-    render(items[idx]);
+  // On narrow screens the rail is one scrolling row: bring the current thumbnail to its middle.
+  function centre(b) {
+    if (rail.scrollWidth <= rail.clientWidth) return;
+    const rb = b.getBoundingClientRect();
+    const rr = rail.getBoundingClientRect();
+    rail.scrollTo({ left: rail.scrollLeft + rb.left + rb.width / 2 - rr.left - rr.width / 2, behavior: Motion.reduced ? "auto" : "smooth" });
   }
 
-  items.forEach((it, i) => {
+  function select(i) {
+    const n = shown.length;
+    idx = ((i % n) + n) % n;
+    cur = shown[idx];
+    render(cur);
+  }
+
+  const thumbs = items.map((it, i) => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "rv-th";
@@ -1424,9 +1440,70 @@ function createViewer(root, kind, items) {
     btn.setAttribute("aria-label", `Example ${i + 1}: ${it.title}`);
     btn.setAttribute("aria-pressed", "false");
     btn.innerHTML = `<img src="${src(it, "th")}" alt="" loading="lazy">`;
-    btn.addEventListener("click", () => select(i));
+    btn.addEventListener("click", () => select(shown.indexOf(it)));
     rail.appendChild(btn);
+    return btn;
   });
+
+  // Rows of the rail hold the same number of thumbnails (21 -> 11 + 10, not 14 + 7).
+  const fitRail = () => {
+    const n = shown.length;
+    rail.style.setProperty("--per", String(Math.ceil(n / Math.ceil(n / RV_ROW))));
+  };
+  fitRail();
+
+  const doms = RV_DOMAINS.filter(([k]) => items.some((it) => it.dom === k));
+  if (doms.length > 1) {
+    filters.innerHTML = [["all", "All"], ...doms].map(([k, label]) => {
+      const n = k === "all" ? items.length : items.filter((it) => it.dom === k).length;
+      return `<button type="button" class="filter-pill${k === "all" ? " active" : ""}" data-dom="${k}" aria-pressed="${k === "all"}">${label} <span class="cnt">${n}</span></button>`;
+    }).join("");
+    const pills = Array.from(filters.children);
+    let sizing = 0;
+    pills.forEach((pill) => pill.addEventListener("click", () => {
+      const f = pill.dataset.dom;
+      if (f === filter) return;
+      const h0 = rail.offsetHeight;
+      filter = f;
+      shown = f === "all" ? items : items.filter((it) => it.dom === f);
+      pills.forEach((b) => {
+        b.classList.toggle("active", b === pill);
+        b.setAttribute("aria-pressed", String(b === pill));
+      });
+      let k = 0;
+      thumbs.forEach((b, i) => {
+        b.hidden = !shown.includes(items[i]);
+        if (!b.hidden) b.style.setProperty("--k", String(k++));
+      });
+      fitRail();
+      // The rail changes its number of rows: glide to the new height instead of jumping the page below.
+      clearTimeout(sizing);
+      rail.style.height = "";
+      const h1 = rail.offsetHeight;
+      if (h0 !== h1 && !Motion.reduced) {
+        rail.classList.add("sizing");
+        rail.style.height = `${h0}px`;
+        void rail.offsetWidth;
+        rail.style.height = `${h1}px`;
+        sizing = setTimeout(() => {
+          rail.classList.remove("sizing");
+          rail.style.height = "";
+        }, 480);
+      }
+      rail.classList.remove("refill");
+      void rail.offsetWidth;
+      rail.classList.add("refill");
+      const at = shown.indexOf(cur);
+      if (at < 0) select(0);
+      else {
+        idx = at;
+        q(".rv-count").textContent = `${idx + 1} / ${shown.length}`;
+        centre(thumbs[items.indexOf(cur)]);
+      }
+    }));
+  } else {
+    filters.hidden = true;
+  }
   root.querySelectorAll(".rv-nav .th-btn").forEach((b) => b.addEventListener("click", () => select(idx + Number(b.dataset.step))));
   root.addEventListener("keydown", (e) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -1572,11 +1649,28 @@ function initQualitative(resultsPromise) {
     wipeRange.addEventListener("input", () => setPos(Number(wipeRange.value)));
     setPos(Number(wipeRange.value));
 
+    // A fisheye ego frame (near-square, dark outside the image circle) is shown round, like in the viewers.
+    const isFisheye = (img) => {
+      const w = img.naturalWidth, h = img.naturalHeight;
+      if (!w || Math.abs(w - h) > 0.06 * w) return false;
+      try {
+        const c = document.createElement("canvas");
+        c.width = c.height = 16;
+        const g = c.getContext("2d");
+        g.drawImage(img, 0, 0, 16, 16);
+        const d = g.getImageData(0, 0, 16, 16).data;
+        return [0, 15, 240, 255].every((i) => d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2] < 90);
+      } catch (_) {
+        return false;
+      }
+    };
+    wipeEgo.addEventListener("load", () => wipeEgo.classList.toggle("round", isFisheye(wipeEgo)));
     const wBtns = buildSceneStrip(wipeThumbs, SCENES, (idx) => selectWipe(idx));
     function selectWipe(idx) {
       const sc = SCENES[idx];
       wipeRaw.src = `./assets/cards/${sc.tag}_exo_raw.jpg`;
       wipeAnn.src = `./assets/cards/${sc.tag}_exo_ann.jpg`;
+      wipeEgo.classList.remove("round");
       wipeEgo.src = `./assets/cards/${sc.tag}_ego_ann.jpg`;
       if (wipeTitle) wipeTitle.textContent = sceneInfo(sc).name;
       wBtns.forEach((b, i) => {

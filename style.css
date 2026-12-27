@@ -841,6 +841,7 @@ img { max-width: 100%; }
 .wipe-ego-hd { display: flex; align-items: center; gap: 7px; margin-bottom: 9px; font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
 .wipe-ego-hd span { margin-left: auto; font-family: var(--font-sans); font-size: 13px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--ink-2); }
 .wipe-ego-card img { display: block; width: 100%; border-radius: 10px; }
+.wipe-ego-card img.round { aspect-ratio: 1 / 1; object-fit: cover; border-radius: 50%; }
 
 .table-note { margin-top: 12px; font-size: 13px; color: var(--muted); }
 .table-note.center { text-align: center; }
@@ -920,9 +921,18 @@ img { max-width: 100%; }
 .rv-cap b { font-family: var(--font-display); font-size: 26px; line-height: 1; font-weight: 500; letter-spacing: -0.01em; color: var(--ink); font-variant-numeric: tabular-nums; }
 .rv-cap b small { margin-right: 9px; font-family: var(--font-mono); font-size: 12.5px; font-weight: 400; letter-spacing: 0; color: var(--muted); }
 .rv-cap b sub { font-size: 0.78em; line-height: 0; }
-.rv-rail { display: flex; justify-content: center; gap: 8px; margin-top: 22px; padding: 4px; }
+.rv-browse { margin-top: 26px; }
+/* The pills sit inline, so a row that has to wrap breaks into even lines. */
+.rv .rv-filters { display: block; margin: -3px 0 13px; text-align: center; text-wrap: balance; }
+.rv-filters .filter-pill { margin: 3px; padding: 5px 13px; font-size: 13px; vertical-align: top; }
+.rv-rail {
+  --per: 14; --th: 84px;
+  display: flex; flex-wrap: wrap; justify-content: center; align-content: flex-start; gap: 8px;
+  max-width: calc(var(--per) * (var(--th) + 8px)); margin: 0 auto; padding: 4px;
+}
+.rv-rail.sizing { overflow: hidden; transition: height 0.44s var(--ease-out); }
 .rv-th {
-  flex: 1 1 0; min-width: 0; max-width: 88px; aspect-ratio: 16 / 10;
+  flex: 0 0 auto; width: min(var(--th), calc((100% - (var(--per) - 1) * 8px - 0.5px) / var(--per))); aspect-ratio: 16 / 10;
   padding: 0; border: 0; border-radius: 7px; overflow: hidden; background: var(--rule-2); cursor: pointer;
   opacity: 0.58; outline: 2px solid transparent; outline-offset: 2px;
   transition: opacity 0.2s ease, transform 0.25s var(--ease-out), outline-color 0.2s ease;
@@ -931,6 +941,9 @@ img { max-width: 100%; }
 .rv-th:hover { opacity: 1; transform: translateY(-2px); }
 .rv-th.active { opacity: 1; outline-color: var(--ink); }
 .rv-th:focus-visible { opacity: 1; outline-color: var(--accent); }
+.rv-th[hidden] { display: none; }
+.rv-rail.refill .rv-th { animation: th-in 0.42s var(--ease-out) backwards; animation-delay: calc(var(--k, 0) * 14ms); }
+@keyframes th-in { from { opacity: 0; transform: translateY(6px); } }
 
 .shape { opacity: 0; transition: opacity 0.5s ease; }
 .shape.in { opacity: 1; }
@@ -1139,9 +1152,9 @@ footer { padding: 30px 0 46px; font-size: 13px; color: var(--muted); }
   .rv-main.dual { row-gap: 20px; }
   .rv-stage.round { max-width: 300px; margin-inline: auto; }
   .rv-ego { flex: none; height: 200px; min-height: 0; }
-  .rv-rail { justify-content: flex-start; overflow-x: auto; scrollbar-width: none; }
+  .rv-rail { flex-wrap: nowrap; justify-content: flex-start; max-width: none; overflow-x: auto; scrollbar-width: none; }
   .rv-rail::-webkit-scrollbar { display: none; }
-  .rv-th { flex: 0 0 68px; }
+  .rv-th { flex: 0 0 68px; width: 68px; }
   .tta-strip { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 600px) {
@@ -1183,7 +1196,9 @@ footer { padding: 30px 0 46px; font-size: 13px; color: var(--muted); }
   .rv-cap { font-size: 13.5px; }
   .rv-cap b { font-size: 22px; }
   .rv-ego { height: 168px; }
-  .rv-th { flex-basis: 58px; }
+  .rv-th { flex-basis: 58px; width: 58px; }
+  .rv-filters .filter-pill { padding: 4px 11px; }
+  .rv-filters .filter-pill .cnt { display: none; }
   .rv-m { font-size: 14px; }
   .bib { margin-top: 44px; }
   .tab-bar { gap: 0 20px; }
