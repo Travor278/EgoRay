@@ -344,11 +344,11 @@ img { max-width: 100%; }
   font-size: 11px; font-weight: 600; line-height: 1.15; letter-spacing: 0.01em;
   white-space: nowrap;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.95);
-  transition: box-shadow 0.15s ease;
+  transition: box-shadow 0.15s ease, transform 0.25s ease;
 }
-.i3d-pin.exo { --pin: var(--exo-ink); }
-.i3d-pin.ego { --pin: var(--ego-ink); }
-.i3d-pin.wearer { --pin: var(--wear-ink); transform: translate(calc(-100% - 15px), -50%); }
+.i3d-pin.exo { --pin: var(--exo-ink); z-index: 2; }
+.i3d-pin.ego { --pin: var(--ego-ink); z-index: 2; }
+.i3d-pin.wearer { --pin: var(--wear-ink); z-index: 3; transform: translate(calc(-100% - 15px), -50%); }
 .i3d-pin.other { --pin: var(--other-ink); transform: translate(8px, -50%); padding: 2px 4px; font-size: 10px; }
 .i3d-pin.highlighted { z-index: 10; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.95), 0 0 0 3px var(--pin); }
 .i3d-status {

@@ -1,4 +1,4 @@
-import { PALETTE, LOOK, CloudRaster, loadCloud } from "./cloudfx.js?v=20261226b";
+import { PALETTE, LOOK, CloudRaster, loadCloud } from "./cloudfx.js?v=20261226c";
 
 const DEFAULT_SCENES = [
   { tag: "egohumans", title: "Real Humans · Outdoor Tagging", short: "Real Humans", badge: "Real · L2", isReal: true },
@@ -81,9 +81,9 @@ function initLightbox() {
   });
 }
 
-function buildSceneStrip(container, onSelect) {
+function buildSceneStrip(container, scenes, onSelect) {
   container.innerHTML = "";
-  return SCENES.map((sc, idx) => {
+  return scenes.map((sc, idx) => {
     const info = sceneInfo(sc);
     const btn = document.createElement("button");
     btn.type = "button";
@@ -112,6 +112,7 @@ async function initDemo() {
   const sceneTitle = $("i3dSceneTitle");
   const overlayBtn = $("btn2DOverlay");
   if (!host || !strip) return;
+  const scenes = SCENES.filter((sc) => sc.cloud !== false);
 
   const rows = new Map();
   const onPin = (candId) => {
@@ -148,7 +149,7 @@ async function initDemo() {
   let show2DAnn = true;
 
   function update2DImages() {
-    const sc = SCENES[activeIdx];
+    const sc = scenes[activeIdx];
     const suf = show2DAnn ? "ann" : "raw";
     exoImg.src = `./assets/cards/${sc.tag}_exo_${suf}.jpg`;
     egoImg.src = `./assets/cards/${sc.tag}_ego_${suf}.jpg`;
@@ -181,11 +182,11 @@ async function initDemo() {
     }
   }
 
-  const buttons = buildSceneStrip(strip, (idx) => select(idx));
+  const buttons = buildSceneStrip(strip, scenes, (idx) => select(idx));
 
   async function select(idx) {
-    activeIdx = (idx + SCENES.length) % SCENES.length;
-    const sc = SCENES[activeIdx];
+    activeIdx = (idx + scenes.length) % scenes.length;
+    const sc = scenes[activeIdx];
     const info = sceneInfo(sc);
     if (sceneTitle) {
       sceneTitle.innerHTML = `${info.name}<span>${sc.isReal ? "Real" : "Sim"}${info.lvl ? " · " + info.lvl : ""}</span>`;
@@ -1068,7 +1069,7 @@ function initQualitative(extraManifest) {
     wipeRange.addEventListener("input", () => setPos(Number(wipeRange.value)));
     setPos(Number(wipeRange.value));
 
-    const wBtns = buildSceneStrip(wipeThumbs, (idx) => selectWipe(idx));
+    const wBtns = buildSceneStrip(wipeThumbs, SCENES, (idx) => selectWipe(idx));
     function selectWipe(idx) {
       const sc = SCENES[idx];
       wipeRaw.src = `./assets/cards/${sc.tag}_exo_raw.jpg`;

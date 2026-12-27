@@ -48,7 +48,8 @@
       "group": "robots",
       "isReal": true,
       "n_views": 3,
-      "note": "ALOHA bimanual tabletop manipulation \u00b7 overhead + wrist cameras \u00b7 0.13\u00b0 error"
+      "note": "ALOHA bimanual tabletop manipulation \u00b7 overhead + wrist cameras \u00b7 0.13\u00b0 error",
+      "cloud": false
     },
     {
       "tag": "wild_animals",

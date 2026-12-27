@@ -1,6 +1,6 @@
-import { PALETTE, LOOK, CloudRaster, loadCloud } from "./cloudfx.js?v=20261226b";
+import { PALETTE, LOOK, CloudRaster, loadCloud, fitView, sway, settlePins } from "./cloudfx.js?v=20261226c";
 
-const FOV = (44 * Math.PI) / 180;
+const FOV = (LOOK.fov * Math.PI) / 180;
 const NEAR = 0.05;
 const DPR_MAX = 1.5;
 const DPR_STEP = 0.25;
@@ -37,6 +37,10 @@ export class SoftCloudViewer {
     this.fly = null;
     this.target = [0, 0, 0];
     this.sph = { r: 4, az: 0, el: 0.3 };
+    this.pose = null;
+    this.reach = 4;
+    this.swayT = 0;
+    this.swayAt = [0, 0];
     this.dragging = false;
     this.t = 0;
     this.dprCap = DPR_MAX;
@@ -73,6 +77,8 @@ export class SoftCloudViewer {
     c.addEventListener("pointerdown", (e) => {
       this.dragging = true;
       this.fly = null;
+      this.pose = null;
+      this._still();
       lx = e.clientX;
       ly = e.clientY;
       c.setPointerCapture?.(e.pointerId);
@@ -83,7 +89,7 @@ export class SoftCloudViewer {
       lx = e.clientX;
       ly = e.clientY;
       this.sph.az -= dx * 0.008;
-      this.sph.el = clamp(this.sph.el + dy * 0.008, -0.2, 1.48);
+      this.sph.el = clamp(this.sph.el + dy * 0.008, LOOK.elMin, LOOK.elMax);
       this.dirty = true;
     });
     const end = () => { this.dragging = false; };
@@ -93,8 +99,10 @@ export class SoftCloudViewer {
       if (!this.currentMeta) return;
       e.preventDefault();
       this.fly = null;
+      this.pose = null;
+      this._still();
       const r0 = this.currentMeta.orbit_r;
-      this.sph.r = clamp(this.sph.r * Math.exp(e.deltaY * 0.0012), Math.max(0.25, r0 * 0.22), Math.max(4, r0 * 3.2));
+      this.sph.r = clamp(this.sph.r * Math.exp(e.deltaY * 0.0012), Math.max(0.25, r0 * 0.22), Math.max(4, r0 * 3.2, this.reach * 1.25));
       this.dirty = true;
     };
     c.addEventListener("wheel", onWheel, { passive: false });
@@ -115,43 +123,35 @@ export class SoftCloudViewer {
     const d = sub(eye, target);
     const r = Math.hypot(d[0], d[1], d[2]) || 1;
     this.sph = { r, az: Math.atan2(d[0], d[2]), el: Math.asin(clamp(d[1] / r, -1, 1)) };
+    this._still();
+    for (const p of this.pins) p.slot = undefined;
     this.dirty = true;
+  }
+
+  _still() {
+    this.swayT = 0;
+    this.swayAt = [0, 0];
+  }
+
+  _fit(preset) {
+    const v = fitView(this.scene, preset, Math.max(10, this.hostEl.clientWidth), Math.max(10, this.hostEl.clientHeight));
+    const d = sub(v.eye, v.target);
+    this.reach = Math.hypot(d[0], d[1], d[2]);
+    this.pose = preset;
+    return v;
   }
 
   setOption(key, value) {
     this.state[key] = value;
     if (key === "tint") this._build();
+    if (key === "autoOrbit") this._still();
     this.dirty = true;
   }
 
   flyToPreset(preset = "default") {
-    const m = this.currentMeta;
-    if (!m) return;
-    const exo = m.exo_cam.origin, ego = m.ego_cam.origin;
-    const mid = lerp3(exo, ego, 0.55);
-    const r = Math.max(m.orbit_r || 3.2, 2.0);
-    let eye, look;
-    if (preset === "exo") {
-      const dir = norm(sub(ego, exo));
-      const back = Math.max(0.45, r * 0.28);
-      eye = [exo[0] - dir[0] * back, exo[1] - dir[1] * back + r * 0.08, exo[2] - dir[2] * back];
-      look = ego.slice();
-    } else if (preset === "top") {
-      eye = [mid[0], mid[1] + r * 1.18, mid[2] + r * 0.22];
-      look = mid;
-    } else if (preset === "side") {
-      let d = sub(ego, exo);
-      d[1] = 0;
-      if (Math.hypot(d[0], d[2]) < 1e-2) d = [0, 0, -1];
-      d = norm(d);
-      const perp = norm([-d[2], 0, d[0]]);
-      eye = [mid[0] + perp[0] * r * 0.96, mid[1] + r * 0.24, mid[2] + perp[2] * r * 0.96];
-      look = mid;
-    } else {
-      eye = this.scene.home.slice();
-      look = [0, 0, 0];
-    }
-    this.fly = { e0: this._eye(), t0: this.target.slice(), e1: eye, t1: look, start: this.t, dur: 0.7 };
+    if (!this.scene) return;
+    const v = this._fit(preset);
+    this.fly = { e0: this._eye(), t0: this.target.slice(), e1: v.eye, t1: v.target, start: this.t, dur: 0.7 };
   }
 
   resetCamera() {
@@ -186,7 +186,8 @@ export class SoftCloudViewer {
     this.fly = null;
     this.highlightedId = null;
     this._build();
-    this._setView(scene.home.slice(), [0, 0, 0]);
+    const v = this._fit("default");
+    this._setView(v.eye, v.target);
 
     this.labelsEl.innerHTML = "";
     this.pins = [];
@@ -207,7 +208,7 @@ export class SoftCloudViewer {
         });
       }
       this.labelsEl.appendChild(el);
-      this.pins.push({ pos, el, groupKey, candId });
+      this.pins.push({ pos, el, groupKey, candId, kind: cls });
     };
     const meta = scene.meta;
     addPin(meta.exo_cam.origin, "Exo", "exo", "cameras");
@@ -235,6 +236,13 @@ export class SoftCloudViewer {
       this.canvas.width = B.pw;
       this.canvas.height = B.ph;
       this.dirty = true;
+    }
+    if (this.sized !== cssW * 8192 + cssH) {
+      this.sized = cssW * 8192 + cssH;
+      if (this.pose && !this.fly) {
+        const v = this._fit(this.pose);
+        this._setView(v.eye, v.target);
+      }
     }
     return B;
   }
@@ -287,7 +295,11 @@ export class SoftCloudViewer {
       this.dirty = true;
     } else {
       if (this.state.autoOrbit && !this.dragging) {
-        this.sph.az += dt * 0.06;
+        this.swayT += dt;
+        const at = sway(this.swayT);
+        this.sph.az += at[0] - this.swayAt[0];
+        this.sph.el = clamp(this.sph.el + at[1] - this.swayAt[1], LOOK.elMin, LOOK.elMax);
+        this.swayAt = at;
         this.dirty = true;
       }
       eye = this._eye();
@@ -313,9 +325,11 @@ export class SoftCloudViewer {
 
   _grid(cam, meta) {
     const ctx = this.ctx;
-    const gs = Math.max(meta.orbit_r * 1.45, 2.5) / 2;
+    const { center, reach } = this.scene.frame;
+    const gs = reach * LOOK.floor;
+    const gx = center[0], gz = center[2];
     const yf = meta.y_floor;
-    const tilt = clamp((Math.abs(cam.eye[1] - yf) / (Math.hypot(cam.eye[0], cam.eye[1] - yf, cam.eye[2]) || 1) - 0.05) / 0.2, 0, 1);
+    const tilt = clamp((Math.abs(cam.eye[1] - yf) / (Math.hypot(cam.eye[0] - gx, cam.eye[1] - yf, cam.eye[2] - gz) || 1) - 0.05) / 0.2, 0, 1);
     if (tilt <= 0) return;
     const N = 10, S = 12;
     const paths = Array.from({ length: 6 }, () => []);
@@ -327,9 +341,9 @@ export class SoftCloudViewer {
         const a = 1 - clamp((Math.hypot(o, um) / gs - 0.3) / 0.68, 0, 1);
         if (a <= 0.02) continue;
         const b = Math.min(5, Math.floor(a * a * 6));
-        const s1 = this._seg(cam, [u0, yf, o], [u1, yf, o]);
+        const s1 = this._seg(cam, [gx + u0, yf, gz + o], [gx + u1, yf, gz + o]);
         if (s1) paths[b].push(s1);
-        const s2 = this._seg(cam, [o, yf, u0], [o, yf, u1]);
+        const s2 = this._seg(cam, [gx + o, yf, gz + u0], [gx + o, yf, gz + u1]);
         if (s2) paths[b].push(s2);
       }
     }
@@ -485,13 +499,8 @@ export class SoftCloudViewer {
       if (p.groupKey === "ray" && !showW) show = false;
       if (p.groupKey === "redDots" && !this.state.redDots) show = false;
       const q = show ? this._proj(cam, p.pos) : null;
-      if (!q || q[0] < 6 || q[0] > cssW - 6 || q[1] < 12 || q[1] > cssH - 12) {
-        p.el.style.display = "none";
-        continue;
-      }
-      p.el.style.display = "";
-      p.el.style.left = `${q[0].toFixed(1)}px`;
-      p.el.style.top = `${q[1].toFixed(1)}px`;
+      p.at = q && q[0] >= 6 && q[0] <= cssW - 6 && q[1] >= 12 && q[1] <= cssH - 12 ? q : null;
     }
+    settlePins(this.pins, cssW, cssH);
   }
 }

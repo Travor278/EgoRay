@@ -16,11 +16,12 @@
   <link rel="preload" href="./assets/fonts/newsreader-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/fonts/jbmono-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="./style.css?v=20261226b">
-  <link rel="modulepreload" href="./cloudfx.js?v=20261226b">
+  <script>
+    window.sceneBoot = { tag: "egohumans", files: ["json", "bin"].map((ext) => fetch(`./assets/scenes/egohumans.${ext}?v=20261226c`)) };
+  </script>
+  <link rel="stylesheet" href="./style.css?v=20261226c">
+  <link rel="modulepreload" href="./cloudfx.js?v=20261226c">
   <link rel="modulepreload" href="./vendor/three/three.module.min.js">
-  <link rel="preload" href="./assets/scenes/egohumans.json?v=20261226b" as="fetch" crossorigin>
-  <link rel="preload" href="./assets/scenes/egohumans.bin?v=20261226b" as="fetch" crossorigin>
 
 </head>
 <body>
@@ -147,7 +148,7 @@
               <div class="s3-tools">
                 <button type="button" id="togCams" class="s3-tool on" aria-pressed="true" title="Cameras"><svg class="ic"><use href="#i-cam"/></svg></button>
                 <button type="button" id="togRay" class="s3-tool on" aria-pressed="true" title="EgoRay"><svg class="ic"><use href="#i-ray"/></svg></button>
-                <button type="button" id="togOrbit" class="s3-tool on" aria-pressed="true" title="Auto-rotate"><svg class="ic"><use href="#i-orbit"/></svg></button>
+                <button type="button" id="togOrbit" class="s3-tool on" aria-pressed="true" title="Motion"><svg class="ic"><use href="#i-orbit"/></svg></button>
                 <button type="button" id="btnResetView" class="s3-tool" title="Reset view"><svg class="ic"><use href="#i-reset"/></svg></button>
                 <button type="button" id="btnFullscreen" class="s3-tool" title="Fullscreen"><svg class="ic"><use href="#i-full"/></svg></button>
               </div>
@@ -1011,6 +1012,6 @@
     </div>
   </div>
 
-  <script type="module" src="./main.js?v=20261226b"></script>
+  <script type="module" src="./main.js?v=20261226c"></script>
 </body>
 </html>

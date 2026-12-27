@@ -3,14 +3,14 @@ import { OrbitControls } from "./vendor/three/addons/controls/OrbitControls.js";
 import { LineSegments2 } from "./vendor/three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "./vendor/three/addons/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "./vendor/three/addons/lines/LineMaterial.js";
-import { PALETTE, LOOK, cloudColors, loadCloud } from "./cloudfx.js?v=20261226b";
+import { PALETTE, LOOK, cloudColors, loadCloud, fitView, sway, settlePins } from "./cloudfx.js?v=20261226c";
 
 const hex = (s) => parseInt(s.slice(1), 16);
 const COL_EXO = hex(PALETTE.exo);
 const COL_EGO = hex(PALETTE.ego);
 const COL_WEARER = hex(PALETTE.wear);
 const COL_OTHER = hex(PALETTE.other);
-const FOV = 44;
+const FOV = LOOK.fov;
 
 const POINT_VERT = `
 attribute vec3 aColor;
@@ -168,6 +168,14 @@ export class EgoRay3DViewer {
     this.loadSeq = 0;
     this._fly = null;
     this._textures = [];
+    this.pose = null;
+    this.reach = 4;
+    this._swayT = 0;
+    this._swayAt = [0, 0];
+    this._sph = new THREE.Spherical();
+    this._off = new THREE.Vector3();
+    this._aim = new THREE.Vector3();
+    this._lastT = 0;
 
     this.scene = new THREE.Scene();
     this.backScene = new THREE.Scene();
@@ -216,11 +224,11 @@ export class EgoRay3DViewer {
     this.controls.dampingFactor = 0.07;
     this.controls.rotateSpeed = 0.65;
     this.controls.zoomSpeed = 0.85;
-    this.controls.autoRotate = true;
-    this.controls.autoRotateSpeed = 0.45;
     this.controls.addEventListener("start", () => {
       this._userInteracting = true;
       this._fly = null;
+      this.pose = null;
+      this._still();
     });
     this.controls.addEventListener("end", () => {
       this._userInteracting = false;
@@ -265,6 +273,46 @@ export class EgoRay3DViewer {
     this.pointUniforms.uScale.value = ((h * 0.5) / Math.tan((FOV * Math.PI) / 360)) * pr;
     this.pointUniforms.uRange.value.set(LOOK.pointMinPx * pr, LOOK.pointMaxPx * pr);
     for (const m of this.lineMats) m.resolution.set(w, h);
+    if (this._sized === w * 8192 + h) return;
+    this._sized = w * 8192 + h;
+    if (this.pose && !this._fly && this.rawScene) this._pose(this._fit(this.pose));
+  }
+
+  _still() {
+    this._swayT = 0;
+    this._swayAt = [0, 0];
+  }
+
+  _rest() {
+    this._still();
+    for (const p of this.pins) p.slot = undefined;
+  }
+
+  _fit(preset) {
+    const v = fitView(this.rawScene, preset, Math.max(10, this.hostEl.clientWidth), Math.max(10, this.hostEl.clientHeight));
+    this.reach = Math.hypot(v.eye[0] - v.target[0], v.eye[1] - v.target[1], v.eye[2] - v.target[2]);
+    this.controls.maxDistance = Math.max(4.0, this.currentMeta.orbit_r * 3.2, this.reach * 1.25);
+    this.pose = preset;
+    return v;
+  }
+
+  _calm() {
+    const eye = this._off.copy(this.camera.position);
+    const target = this._aim.copy(this.controls.target);
+    this.controls.enableDamping = false;
+    this.controls.update();
+    this.controls.enableDamping = true;
+    this.camera.position.copy(eye);
+    this.controls.target.copy(target);
+    this.controls.update();
+  }
+
+  _pose(v) {
+    this._calm();
+    this.camera.position.set(...v.eye);
+    this.controls.target.set(...v.target);
+    this.controls.update();
+    this._rest();
   }
 
   _lines(positions, color, width, opacity = 1.0, xray = LOOK.hidden, dash = 0, lift = 0) {
@@ -326,7 +374,7 @@ export class EgoRay3DViewer {
   setOption(key, value) {
     this.state[key] = value;
     if (key === "autoOrbit") {
-      this.controls.autoRotate = Boolean(value);
+      this._still();
     }
     if (key === "tint") {
       this._rebuildPointCloud();
@@ -334,43 +382,18 @@ export class EgoRay3DViewer {
     this._syncVisibility();
   }
 
-  _startFlyTo(targetPos, targetLook = new THREE.Vector3(0, 0, 0), duration = 0.7) {
+  flyToPreset(preset = "default") {
+    if (!this.rawScene) return;
+    const v = this._fit(preset);
+    this._calm();
     this._fly = {
       startPos: this.camera.position.clone(),
-      endPos: targetPos.clone(),
+      endPos: new THREE.Vector3(...v.eye),
       startTarget: this.controls.target.clone(),
-      endTarget: targetLook.clone(),
+      endTarget: new THREE.Vector3(...v.target),
       t0: this.clock.getElapsedTime(),
-      dur: duration,
+      dur: 0.7,
     };
-  }
-
-  flyToPreset(preset = "default") {
-    if (!this.currentMeta) return;
-    const m = this.currentMeta;
-    const exo = new THREE.Vector3(...m.exo_cam.origin);
-    const ego = new THREE.Vector3(...m.ego_cam.origin);
-    const mid = exo.clone().lerp(ego, 0.55);
-    const r = Math.max(m.orbit_r || 3.2, 2.0);
-
-    if (preset === "default") {
-      this._startFlyTo(new THREE.Vector3(...this.rawScene.home), new THREE.Vector3(0, 0, 0));
-    } else if (preset === "exo") {
-      const rayDir = ego.clone().sub(exo).normalize();
-      const pos = exo.clone().addScaledVector(rayDir, -Math.max(0.45, r * 0.28)).add(new THREE.Vector3(0, r * 0.08, 0));
-      this._startFlyTo(pos, ego.clone());
-    } else if (preset === "top") {
-      const pos = new THREE.Vector3(mid.x, mid.y + r * 1.18, mid.z + r * 0.22);
-      this._startFlyTo(pos, mid);
-    } else if (preset === "side") {
-      const rayDir = ego.clone().sub(exo);
-      rayDir.y = 0;
-      if (rayDir.lengthSq() < 1e-4) rayDir.set(0, 0, -1);
-      rayDir.normalize();
-      const perp = new THREE.Vector3(-rayDir.z, 0, rayDir.x).normalize();
-      const pos = mid.clone().addScaledVector(perp, r * 0.96).add(new THREE.Vector3(0, r * 0.24, 0));
-      this._startFlyTo(pos, mid);
-    }
   }
 
   resetCamera() {
@@ -465,7 +488,8 @@ export class EgoRay3DViewer {
   }
 
   _buildGrid(meta) {
-    const gs = Math.max(meta.orbit_r * 1.45, 2.5) / 2;
+    const { center, reach } = this.rawScene.frame;
+    const gs = reach * LOOK.floor;
     const yf = meta.y_floor;
     const N = 10, S = 12;
     const base = new THREE.Color(hex(PALETTE.grid));
@@ -493,6 +517,7 @@ export class EgoRay3DViewer {
     geom.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     geom.setAttribute("color", new THREE.Float32BufferAttribute(col, 4));
     this.gridObj = new THREE.LineSegments(geom, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthTest: false, depthWrite: false }));
+    this.gridObj.position.set(center[0], 0, center[2]);
     this.gridObj.renderOrder = 1;
     this.backScene.add(this.gridObj);
   }
@@ -553,7 +578,7 @@ export class EgoRay3DViewer {
         });
       }
       this.labelsEl.appendChild(el);
-      this.pins.push({ pos: new THREE.Vector3(...pos), el, groupKey, candId });
+      this.pins.push({ pos: new THREE.Vector3(...pos), el, groupKey, candId, kind: cls });
     };
     addPin(meta.exo_cam.origin, "Exo", "exo", "cameras");
     addPin(meta.ego_cam.origin, "Ego", "ego", "cameras");
@@ -566,10 +591,7 @@ export class EgoRay3DViewer {
     }
 
     this.controls.minDistance = Math.max(0.25, meta.orbit_r * 0.22);
-    this.controls.maxDistance = Math.max(4.0, meta.orbit_r * 3.2);
-    this.camera.position.set(...entry.home);
-    this.controls.target.set(0, 0, 0);
-    this.controls.update();
+    this._pose(this._fit("default"));
     this._syncVisibility();
   }
 
@@ -653,40 +675,43 @@ export class EgoRay3DViewer {
       if (p.groupKey === "cameras" && !this.state.cameras) show = false;
       if (p.groupKey === "ray" && !(this.state.ray || this.state.redDots)) show = false;
       if (p.groupKey === "redDots" && !this.state.redDots) show = false;
-      if (!show) {
-        p.el.style.display = "none";
-        continue;
-      }
+      p.at = null;
+      if (!show) continue;
       v.copy(p.pos).project(this.camera);
-      if (v.z < -1 || v.z > 1) {
-        p.el.style.display = "none";
-        continue;
-      }
+      if (v.z < -1 || v.z > 1) continue;
       const x = (v.x * 0.5 + 0.5) * w;
       const y = (-v.y * 0.5 + 0.5) * h;
-      if (x < 6 || x > w - 6 || y < 12 || y > h - 12) {
-        p.el.style.display = "none";
-        continue;
-      }
-      p.el.style.display = "";
-      p.el.style.left = `${x.toFixed(1)}px`;
-      p.el.style.top = `${y.toFixed(1)}px`;
+      if (x >= 6 && x <= w - 6 && y >= 12 && y <= h - 12) p.at = [x, y];
     }
+    settlePins(this.pins, w, h);
   }
 
   _loop() {
     this._raf = requestAnimationFrame(() => this._loop());
     if (!this._inView) return;
     const t = this.clock.getElapsedTime();
+    const dt = Math.min(0.1, t - this._lastT);
+    this._lastT = t;
 
     if (this._fly) {
       const raw = Math.min(1.0, (t - this._fly.t0) / this._fly.dur);
       const u = 1.0 - Math.pow(1.0 - raw, 3);
       this.camera.position.lerpVectors(this._fly.startPos, this._fly.endPos, u);
       this.controls.target.lerpVectors(this._fly.startTarget, this._fly.endTarget, u);
-      if (raw >= 1.0) this._fly = null;
+      if (raw >= 1.0) {
+        this._fly = null;
+        this._rest();
+      }
+    } else if (this.state.autoOrbit && !this._userInteracting && this.rawScene) {
+      this._swayT += dt;
+      const at = sway(this._swayT);
+      const off = this._off.copy(this.camera.position).sub(this.controls.target);
+      this._sph.setFromVector3(off);
+      this._sph.theta += at[0] - this._swayAt[0];
+      this._sph.phi = Math.max(Math.PI / 2 - LOOK.elMax, Math.min(Math.PI / 2 - LOOK.elMin, this._sph.phi - (at[1] - this._swayAt[1])));
+      this.camera.position.copy(this.controls.target).add(off.setFromSpherical(this._sph));
+      this._swayAt = at;
     }
-    this.controls.autoRotate = Boolean(this.state.autoOrbit) && !this._userInteracting && !this._fly;
     this.controls.update();
 
     const meta = this.currentMeta;
@@ -696,7 +721,8 @@ export class EgoRay3DViewer {
       this.fog.set(eye.distanceTo(this.controls.target) - 0.1 * R, LOOK.fog / (LOOK.fogRange * R), LOOK.fog);
       if (this.gridObj) {
         const dy = Math.abs(eye.y - meta.y_floor);
-        const tilt = Math.max(0, Math.min(1, (dy / (Math.hypot(eye.x, eye.y - meta.y_floor, eye.z) || 1) - 0.05) / 0.2));
+        const g = this.gridObj.position;
+        const tilt = Math.max(0, Math.min(1, (dy / (Math.hypot(eye.x - g.x, eye.y - meta.y_floor, eye.z - g.z) || 1) - 0.05) / 0.2));
         this.gridObj.material.opacity = tilt;
         this.gridObj.visible = tilt > 0;
       }

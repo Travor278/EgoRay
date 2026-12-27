@@ -47,6 +47,27 @@ export const LOOK = {
   camSpan: 0.54,
   candSpan: 0.45,
   zoomMin: 0.5,
+  fov: 44,
+  frameX: 0.085,
+  frameY: 0.1,
+  edgeX: 0.03,
+  edgeY: 0.04,
+  bleed: 0.7,
+  frameDirs: 96,
+  frameStep: 12,
+  frameAlpha: 0.3,
+  pinCam: 48,
+  pinWear: 90,
+  pinOther: 38,
+  pinHalf: 10,
+  swayAz: 0.26,
+  swayEl: 0.04,
+  swayRate: 0.34,
+  swayRateEl: 0.23,
+  swayEase: 2.5,
+  elMin: -0.2,
+  elMax: 1.48,
+  floor: 1.3,
 };
 
 const NEAR = 0.05;
@@ -94,8 +115,8 @@ export function cloudShape(scene) {
   const { cand, pitch, fade, n, meta } = scene;
   const far = (list) => Math.max(...list.map((p) => Math.hypot(p[0], p[1], p[2])));
   const span = Math.max(far([meta.exo_cam.origin, meta.ego_cam.origin]), LOOK.candSpan * far(meta.candidates.filter((c) => c.pos).map((c) => c.pos)));
-  const eye = meta.init_eye.map((v) => v * 1.1);
-  const zoom = Math.max(LOOK.zoomMin, Math.min(1, span / (LOOK.camSpan * Math.hypot(eye[0], eye[1], eye[2]))));
+  const reach = 1.1 * Math.hypot(meta.init_eye[0], meta.init_eye[1], meta.init_eye[2]);
+  const zoom = Math.max(LOOK.zoomMin, Math.min(1, span / (LOOK.camSpan * reach)));
   const unit = ((meta.orbit_r || 3) * zoom) / LOOK.refDist;
   const lo = LOOK.sizeMin * unit, hi = LOOK.sizeMax * unit;
   const alpha = new Float32Array(n);
@@ -115,7 +136,274 @@ export function cloudShape(scene) {
       wash[i] = (1 - smooth(LOOK.washLo, LOOK.washHi, s)) * f;
     }
   }
-  return { alpha, wash, size, sparse, home: eye.map((v) => v * zoom) };
+  return { alpha, wash, size, sparse, frame: cloudFrame(scene, alpha) };
+}
+
+function cloudFrame(scene, alpha) {
+  const { pos, cand, n, meta } = scene;
+  const K = LOOK.frameDirs;
+  const dirs = new Float32Array(K * 3);
+  for (let k = 0; k < K; k++) {
+    const y = 1 - (2 * (k + 0.5)) / K;
+    const r = Math.sqrt(1 - y * y);
+    const a = k * 2.399963229728653;
+    dirs[k * 3] = r * Math.cos(a);
+    dirs[k * 3 + 1] = y;
+    dirs[k * 3 + 2] = r * Math.sin(a);
+  }
+  const best = new Float32Array(K).fill(-Infinity);
+  const pick = new Int32Array(K).fill(-1);
+  const drawn = new Set();
+  for (let i = 0; i < n; i += LOOK.frameStep) {
+    if (alpha[i] < LOOK.frameAlpha) continue;
+    if (cand[i] >= 0) drawn.add(cand[i]);
+    const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+    for (let k = 0, j = 0; k < K; k++, j += 3) {
+      const v = x * dirs[j] + y * dirs[j + 1] + z * dirs[j + 2];
+      if (v > best[k]) {
+        best[k] = v;
+        pick[k] = i;
+      }
+    }
+  }
+  const pts = [];
+  for (const i of new Set(pick)) {
+    if (i >= 0) pts.push([pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2], 0, 0, 0]);
+  }
+  const pins = [[...meta.ray.end, 0, 0, 0]];
+  for (const cam of [meta.exo_cam, meta.ego_cam]) {
+    pins.push([...cam.origin, 0, LOOK.pinCam, LOOK.pinHalf], [...cam.tip, 0, 0, 0]);
+    for (const c of cam.corners) pins.push([...c, 0, 0, 0]);
+  }
+  for (const c of meta.candidates) {
+    if (!c.pos) continue;
+    if (c.is_wearer) pins.push([...c.pos, LOOK.pinWear, 0, LOOK.pinHalf]);
+    else if (drawn.has(c.id)) pins.push([...c.pos, 0, LOOK.pinOther, LOOK.pinHalf]);
+  }
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const p of [...pts, ...pins]) {
+    for (let a = 0; a < 3; a++) {
+      if (p[a] < lo[a]) lo[a] = p[a];
+      if (p[a] > hi[a]) hi[a] = p[a];
+    }
+  }
+  const center = lo.map((v, a) => (v + hi[a]) / 2);
+  let radius = 0, reach = 0;
+  for (const p of [...pts, ...pins]) {
+    radius = Math.max(radius, Math.hypot(p[0] - center[0], p[1] - center[1], p[2] - center[2]));
+    reach = Math.max(reach, Math.hypot(p[0] - center[0], p[2] - center[2]));
+  }
+  return { pts, pins, center, radius, reach };
+}
+
+function viewBasis(az, el) {
+  const ce = Math.cos(el);
+  const d = [ce * Math.sin(az), Math.sin(el), ce * Math.cos(az)];
+  const rl = Math.hypot(d[0], d[2]) || 1;
+  const r = [d[2] / rl, 0, -d[0] / rl];
+  const u = [r[2] * d[1], r[0] * d[2] - r[2] * d[0], -r[0] * d[1]];
+  return { d, r, u };
+}
+
+function viewDir(meta, preset) {
+  if (preset === "default") return meta.init_eye;
+  const exo = meta.exo_cam.origin, ego = meta.ego_cam.origin;
+  let x = ego[0] - exo[0], y = ego[1] - exo[1], z = ego[2] - exo[2];
+  if (preset === "exo") {
+    const l = Math.hypot(x, y, z) || 1;
+    return [-x / l, -y / l + 0.29, -z / l];
+  }
+  const l = Math.hypot(x, z);
+  if (l < 1e-2) {
+    x = 0;
+    z = -1;
+  } else {
+    x /= l;
+    z /= l;
+  }
+  return preset === "top" ? [-z * 0.22, 1.18, x * 0.22] : [-z * 0.96, 0.24, x * 0.96];
+}
+
+function rootOf(f, span) {
+  let lo = -span, hi = span;
+  for (let i = 0; i < 32; i++) {
+    const m = (lo + hi) / 2;
+    if (f(m) > 0) hi = m;
+    else lo = m;
+  }
+  return (lo + hi) / 2;
+}
+
+export function fitView(scene, preset, w, h) {
+  const { pts, pins, center, radius } = scene.frame;
+  const dir = viewDir(scene.meta, preset);
+  const fl = (h * 0.5) / Math.tan((LOOK.fov * Math.PI) / 360);
+  const halfW = w * (0.5 - LOOK.frameX), halfH = h * (0.5 - LOOK.frameY);
+  const edgeW = w * (0.5 - LOOK.edgeX), edgeH = h * (0.5 - LOOK.edgeY);
+  const bleed = LOOK.bleed;
+  const az = Math.atan2(dir[0], dir[2]);
+  const el = Math.max(LOOK.elMin, Math.min(LOOK.elMax, Math.asin(dir[1] / (Math.hypot(dir[0], dir[1], dir[2]) || 1))));
+  const home = viewBasis(az, el);
+  const sides = [];
+  for (const a of [-1, 1]) {
+    for (const b of [-1, 1]) sides.push(viewBasis(az + a * LOOK.swayAz, Math.max(LOOK.elMin, Math.min(LOOK.elMax, el + b * LOOK.swayEl))));
+  }
+  const all = [...pts, ...pins];
+  const n = all.length, first = pts.length;
+  const along = (axis) => all.map((p) => (p[0] - center[0]) * axis[0] + (p[1] - center[1]) * axis[1] + (p[2] - center[2]) * axis[2]);
+  const X = along(home.r), Y = along(home.u), Z = along(home.d);
+  const K = new Float64Array(n);
+
+  const frame = (D) => {
+    for (let i = 0; i < n; i++) {
+      const z = D - Z[i];
+      if (z < D * 0.05) return null;
+      K[i] = fl / z;
+    }
+    const tall = (sy) => {
+      let lo = Infinity, hi = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const y = (Y[i] - sy) * K[i];
+        if (y - all[i][5] < lo) lo = y - all[i][5];
+        if (y + all[i][5] > hi) hi = y + all[i][5];
+      }
+      return [lo, hi];
+    };
+    const wide = (sx) => {
+      let lo = Infinity, hi = -Infinity, plo = Infinity, phi = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const x = (X[i] - sx) * K[i];
+        const a = x - all[i][3], b = x + all[i][4];
+        if (a < lo) lo = a;
+        if (b > hi) hi = b;
+        if (i >= first) {
+          if (a < plo) plo = a;
+          if (b > phi) phi = b;
+        }
+      }
+      return [Math.max(-lo * bleed, -plo), Math.max(hi * bleed, phi)];
+    };
+    const sy = rootOf((v) => {
+      const t = tall(v);
+      return -(t[0] + t[1]);
+    }, radius * 4);
+    const sx = rootOf((v) => {
+      const t = wide(v);
+      return t[0] - t[1];
+    }, radius * 4);
+    const t = tall(sy), u = wide(sx);
+    let s = Math.max((t[1] - t[0]) / 2 / halfH, u[0] / halfW, u[1] / halfW);
+    const c = center.map((v, i) => v + sx * home.r[i] + sy * home.u[i]);
+    for (const v of sides) {
+      for (let i = 0; i < n; i++) {
+        const p = all[i];
+        const dx = p[0] - c[0], dy = p[1] - c[1], dz = p[2] - c[2];
+        const z = D - (dx * v.d[0] + dy * v.d[1] + dz * v.d[2]);
+        if (z < D * 0.05) return null;
+        const y = ((dx * v.u[0] + dy * v.u[1] + dz * v.u[2]) * fl) / z;
+        s = Math.max(s, (p[5] - y) / edgeH, (y + p[5]) / edgeH);
+        if (i < first) continue;
+        const x = ((dx * v.r[0] + dz * v.r[2]) * fl) / z;
+        s = Math.max(s, (p[3] - x) / edgeW, (x + p[4]) / edgeW);
+      }
+    }
+    return { s, c };
+  };
+
+  let lo = radius * 0.02, hi = radius * 64;
+  let best = frame(hi);
+  for (let i = 0; i < 24; i++) {
+    const D = Math.sqrt(lo * hi);
+    const f = frame(D);
+    if (f && f.s <= 1) {
+      hi = D;
+      best = f;
+    } else {
+      lo = D;
+    }
+  }
+  const c = best ? best.c : center;
+  return { eye: [c[0] + hi * home.d[0], c[1] + hi * home.d[1], c[2] + hi * home.d[2]], target: c };
+}
+
+export function sway(t) {
+  const k = Math.max(0, Math.min(1, t / LOOK.swayEase));
+  const e = k * k * (3 - 2 * k);
+  return [e * LOOK.swayAz * Math.sin(t * LOOK.swayRate), e * LOOK.swayEl * Math.sin(t * LOOK.swayRateEl)];
+}
+
+const PIN_KIND = {
+  wearer: { rank: 0, side: -1, gap: 15, dot: 6 },
+  ego: { rank: 1, side: 1, gap: 11, dot: 4 },
+  exo: { rank: 2, side: 1, gap: 11, dot: 4 },
+  other: { rank: 3, side: 1, gap: 8, dot: 5 },
+};
+const PIN_SLOTS = [[1, 0], [1, -1], [1, 1], [-1, 0], [-1, -1], [-1, 1], [0, -1], [0, 1]];
+const PIN_EDGE = 4;
+const PIN_EASE = 4;
+const PIN_KEEP = 0.7;
+
+export function settlePins(pins, w, h) {
+  const taken = [];
+  const live = [];
+  for (const p of pins) {
+    p.el.style.display = p.at ? "" : "none";
+    if (!p.at) continue;
+    if (!p.w) {
+      p.w = p.el.offsetWidth;
+      p.h = p.el.offsetHeight;
+    }
+    const k = PIN_KIND[p.kind];
+    taken.push([p.at[0] - k.dot, p.at[1] - k.dot, p.at[0] + k.dot, p.at[1] + k.dot, p]);
+    live.push(p);
+  }
+  live.sort((a, b) => PIN_KIND[a.kind].rank - PIN_KIND[b.kind].rank);
+  for (const p of live) {
+    const k = PIN_KIND[p.kind];
+    const [x, y] = p.at;
+    const side = (s) => [PIN_SLOTS[s][0] * k.side, PIN_SLOTS[s][1], PIN_SLOTS[s][0] ? 2 : k.gap];
+    const box = (s) => {
+      const [sx, sy, lift] = side(s);
+      const x0 = x + (sx > 0 ? k.gap : sx < 0 ? -k.gap - p.w : -p.w / 2);
+      const y0 = y + (sy < 0 ? -lift - p.h : sy > 0 ? lift : -p.h / 2);
+      return [x0, y0, x0 + p.w, y0 + p.h, p];
+    };
+    const cost = (s, pad) => {
+      const b = box(s);
+      let c = (Math.max(0, PIN_EDGE - b[0]) + Math.max(0, b[2] - w + PIN_EDGE) + Math.max(0, PIN_EDGE - b[1]) + Math.max(0, b[3] - h + PIN_EDGE)) * p.h;
+      for (const t of taken) {
+        if (t[4] === p) continue;
+        const ox = Math.min(b[2], t[2]) - Math.max(b[0], t[0]) + pad;
+        const oy = Math.min(b[3], t[3]) - Math.max(b[1], t[1]) + pad;
+        if (ox > 0 && oy > 0) c += ox * oy;
+      }
+      return c;
+    };
+    const now = p.slot === undefined ? Infinity : cost(p.slot, 0);
+    let s = p.slot;
+    if (now > 0) {
+      let low = now * PIN_KEEP;
+      search: for (const pad of [PIN_EASE, 0]) {
+        for (let i = 0; i < PIN_SLOTS.length; i++) {
+          const c = cost(i, i ? pad : 0);
+          if (c < low) {
+            low = c;
+            s = i;
+          }
+          if (c === 0) break search;
+        }
+      }
+    }
+    taken.push(box(s));
+    p.el.style.left = `${x.toFixed(1)}px`;
+    p.el.style.top = `${y.toFixed(1)}px`;
+    if (s === p.slot) continue;
+    p.slot = s;
+    const [sx, sy, lift] = side(s);
+    const tx = sx > 0 ? `${k.gap}px` : sx < 0 ? `calc(-100% - ${k.gap}px)` : "-50%";
+    const ty = sy < 0 ? `calc(-100% - ${lift}px)` : sy > 0 ? `${lift}px` : "-50%";
+    p.el.style.transform = `translate(${tx}, ${ty})`;
+  }
 }
 
 export function cloudColors(scene, tint = true) {
@@ -147,7 +435,10 @@ export function loadCloud(tag) {
   let p = clouds.get(tag);
   if (!p) {
     p = (async () => {
-      const [m, b] = await Promise.all([fetch(`./assets/scenes/${tag}.json${VER}`), fetch(`./assets/scenes/${tag}.bin${VER}`)]);
+      const boot = globalThis.sceneBoot;
+      const early = boot && boot.tag === tag;
+      if (early) globalThis.sceneBoot = null;
+      const [m, b] = await Promise.all(early ? boot.files : ["json", "bin"].map((ext) => fetch(`./assets/scenes/${tag}.${ext}${VER}`)));
       if (!m.ok || !b.ok) throw new Error("Failed to fetch 3D scene");
       const scene = decodeScene(await m.json(), await b.arrayBuffer());
       return Object.assign(scene, cloudShape(scene));
