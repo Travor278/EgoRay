@@ -1,4 +1,4 @@
-import { PALETTE, LOOK, CloudRaster, loadCloud, settlePins } from "./cloudfx.js?v=20261227b";
+import { PALETTE, LOOK, CloudRaster, loadCloud, settlePins } from "./cloudfx.js?v=20261227c";
 
 const DEFAULT_SCENES = [
   { tag: "egohumans", title: "Real Humans · Outdoor Tagging", short: "Real Humans", badge: "Real · L2", isReal: true },
@@ -25,6 +25,84 @@ const SCENE_INFO = {
 let SCENES = [...DEFAULT_SCENES];
 
 const $ = (id) => document.getElementById(id);
+const ASSET_V = new URL(import.meta.url).searchParams.get("v") || "";
+const withV = (url) => (ASSET_V ? `${url}?v=${ASSET_V}` : url);
+
+const Motion = (() => {
+  const reduced = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const pending = new Set();
+  let obs = null;
+  const show = (el) => {
+    pending.delete(el);
+    if (el.classList.contains("in-view")) return;
+    el.classList.add("in-view");
+    el.dispatchEvent(new CustomEvent("inview"));
+  };
+  const sweep = () => {
+    const vh = window.innerHeight || 900;
+    for (const el of pending) {
+      if (!el.getClientRects().length) continue;
+      if (el.getBoundingClientRect().top < vh * 0.96) show(el);
+    }
+  };
+  const watch = (el) => {
+    if (!el || el.classList.contains("in-view")) return;
+    if (reduced || !("IntersectionObserver" in window)) {
+      show(el);
+      return;
+    }
+    if (!obs) {
+      obs = new IntersectionObserver(
+        (entries) => {
+          for (const e of entries) {
+            if (!e.isIntersecting) continue;
+            obs.unobserve(e.target);
+            show(e.target);
+          }
+        },
+        { threshold: 0.01, rootMargin: "0px 0px -4% 0px" }
+      );
+      window.addEventListener("scroll", sweep, { passive: true });
+    }
+    pending.add(el);
+    obs.observe(el);
+  };
+  const stagger = (container, step = 80, cols = 0) => {
+    if (!container) return;
+    Array.from(container.children).forEach((c, i) => {
+      c.classList.add("reveal");
+      c.style.setProperty("--rev-delay", `${(cols ? i % cols : i) * step}ms`);
+      watch(c);
+    });
+  };
+  const gridCols = (grid) => getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length || 1;
+  const onView = (el, fn) => {
+    if (!el) return;
+    if (el.classList.contains("in-view")) fn();
+    else el.addEventListener("inview", fn, { once: true });
+    watch(el);
+  };
+  return { reduced, watch, show, sweep, stagger, gridCols, onView };
+})();
+
+function tabInk(bar, selector = ".tab-btn") {
+  if (!bar) return () => {};
+  const ink = document.createElement("i");
+  ink.className = "tab-ink";
+  ink.setAttribute("aria-hidden", "true");
+  bar.appendChild(ink);
+  bar.classList.add("has-ink");
+  const move = () => {
+    const a = bar.querySelector(`${selector}.active`);
+    if (!a || !a.offsetWidth) return;
+    ink.style.width = `${a.offsetWidth}px`;
+    ink.style.transform = `translate3d(${a.offsetLeft}px, ${a.offsetTop + a.offsetHeight - 1.5}px, 0)`;
+  };
+  move();
+  window.addEventListener("resize", move);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(move);
+  return move;
+}
 const clamp = (x) => Math.max(0, Math.min(1, x));
 const easeOut = (x) => 1 - Math.pow(1 - clamp(x), 3);
 const easeInOut = (x) => {
@@ -996,6 +1074,8 @@ function initDatasetSection() {
       </figure>
     `).join("");
 
+    Motion.stagger(mosaic, 55, Motion.gridCols(mosaic));
+
     filterBtns.forEach((btn) => {
       btn.addEventListener("click", () => {
         const f = btn.dataset.dsFilter;
@@ -1015,6 +1095,7 @@ function initDatasetSection() {
         <figcaption>${l.label}</figcaption>
       </figure>
     `).join("");
+    Motion.stagger(lensGrid, 45);
   }
 }
 
@@ -1041,14 +1122,415 @@ const QUAL_ITEMS = [
   { img: "drones_air.jpg", title: "Drones", badge: "L3", cat: "l3" },
 ];
 
-function initQualitative(extraManifest) {
-  const qBtns = document.querySelectorAll("#qualTabBar .tab-btn");
-  const qPanels = document.querySelectorAll("#qualitative .tab-panel");
-  qBtns.forEach((btn) => {
+const MARK = {
+  pred: '<svg viewBox="-17 -17 34 34" aria-hidden="true"><path class="mk-case" d="M-11 0H11M0-11V11"/><path class="mk-ink" d="M-11 0H11M0-11V11"/></svg>',
+  true: '<svg viewBox="-17 -17 34 34" aria-hidden="true"><circle class="mk-case" r="9.5"/><circle class="mk-ink" r="9.5"/></svg>',
+  off: (deg) => `<svg viewBox="-17 -17 34 34" aria-hidden="true"><g transform="rotate(${deg.toFixed(1)})"><path class="mk-case" d="M-5-9L7 0L-5 9"/><path class="mk-ink" d="M-5-9L7 0L-5 9"/></g></svg>`,
+};
+
+function shapePath(sh, W, H) {
+  const f = (v) => Math.round(v * 10) / 10;
+  if (sh.p && sh.p.length) {
+    return sh.p.map((ring) => `M${ring.map(([x, y]) => `${f(x * W)} ${f(y * H)}`).join("L")}Z`).join("");
+  }
+  const [x0, y0, x1, y1] = sh.b;
+  return `M${f(x0 * W)} ${f(y0 * H)}H${f(x1 * W)}V${f(y1 * H)}H${f(x0 * W)}Z`;
+}
+
+function createViewer(root, kind, items) {
+  if (!root) return null;
+  if (!items || !items.length) {
+    root.innerHTML = '<p class="table-note center">Examples could not be loaded.</p>';
+    return null;
+  }
+  const dual = kind === "trackc";
+  const src = (it, what) => withV(`./assets/results/${it.id}_${what}.jpg`);
+  const boxHtml = (who, extra) => `
+    <div class="rv-box">
+      <figure class="rv-stage" data-view="${who}">
+        <div class="rv-frame"><img class="rv-img" alt="${who === "exo" ? "Exo view" : "Ego view"}"><svg class="rv-ov" aria-hidden="true"></svg><div class="rv-marks"></div></div>
+      </figure>
+      <span class="rv-chip"><i class="dot ${who}"></i>${who}</span>
+      ${extra || ""}
+    </div>`;
+  const layersHtml = '<button type="button" class="s3-mini rv-layers on" aria-pressed="true" aria-label="Toggle overlay" title="Toggle overlay"><svg class="ic"><use href="#i-layers"/></svg></button>';
+  root.innerHTML = `
+    <div class="rv-head">
+      <div class="rv-title"><b></b><span></span></div>
+      <div class="rv-nav">
+        <span class="rv-count tnum"></span>
+        <button type="button" class="th-btn" data-step="-1" aria-label="Previous example"><svg class="ic"><use href="#i-prev"/></svg></button>
+        <button type="button" class="th-btn" data-step="1" aria-label="Next example"><svg class="ic"><use href="#i-next"/></svg></button>
+      </div>
+    </div>
+    <div class="rv-main${dual ? " dual" : ""}">
+      ${dual
+        ? `<div class="rv-col">${boxHtml("exo", layersHtml)}<p class="rv-cap"><span>Ego camera, seen from exo</span><b data-a="x"></b></p></div>
+           <div class="rv-col">${boxHtml("ego")}<p class="rv-cap"><span data-n="g"></span><b data-a="g"></b></p></div>`
+        : `<div class="rv-col">${boxHtml("exo", `<span class="rv-verdict"></span>${layersHtml}`)}</div>
+           <aside class="rv-side">
+             <div class="rv-ego"><img alt="Ego view"><span class="rv-chip"><i class="dot ego"></i>ego</span></div>
+             <div class="rv-panel"></div>
+           </aside>`}
+    </div>
+    <div class="rv-rail" role="group" aria-label="Examples"></div>`;
+
+  const q = (sel) => root.querySelector(sel);
+  const main = q(".rv-main");
+  const views = {};
+  root.querySelectorAll(".rv-stage").forEach((fig) => {
+    views[fig.dataset.view] = {
+      fig,
+      frame: fig.querySelector(".rv-frame"),
+      img: fig.querySelector(".rv-img"),
+      svg: fig.querySelector(".rv-ov"),
+      marks: fig.querySelector(".rv-marks"),
+    };
+  });
+  const egoBox = q(".rv-ego");
+  const egoImg = q(".rv-ego img");
+  const panel = q(".rv-panel");
+  const verdict = q(".rv-verdict");
+  const rail = q(".rv-rail");
+  const layersBtn = q(".rv-layers");
+  let idx = -1, seq = 0, timers = [], played = false;
+
+  const later = (ms, fn) => timers.push(setTimeout(fn, Motion.reduced ? 0 : ms));
+  const clearTimers = () => {
+    timers.forEach(clearTimeout);
+    timers = [];
+  };
+  const swapImg = (img, url) => {
+    if (!img || img.dataset.src === url) return;
+    img.dataset.src = url;
+    img.classList.add("swap");
+    img.onload = () => img.classList.remove("swap");
+    img.src = url;
+  };
+  const setMark = (layer, key, cls, xy) => {
+    let el = layer.querySelector(`.mk[data-k="${key}"]`);
+    if (!xy) {
+      if (el) el.remove();
+      return null;
+    }
+    const inside = xy[0] >= 0.012 && xy[0] <= 0.988 && xy[1] >= 0.018 && xy[1] <= 0.982;
+    if (!el) {
+      el = document.createElement("i");
+      el.className = `mk ${cls}`;
+      el.dataset.k = key;
+      layer.appendChild(el);
+    }
+    const glyph = inside ? cls : `off${Math.round(Math.atan2(xy[1] - 0.5, xy[0] - 0.5) * 20)}`;
+    if (el.dataset.g !== glyph) {
+      el.innerHTML = inside ? MARK[cls] : MARK.off((Math.atan2(xy[1] - 0.5, xy[0] - 0.5) * 180) / Math.PI);
+      el.dataset.g = glyph;
+    }
+    el.title = inside ? "" : "outside the frame";
+    el.style.left = `${Math.max(0.022, Math.min(0.978, xy[0])) * 100}%`;
+    el.style.top = `${Math.max(0.035, Math.min(0.965, xy[1])) * 100}%`;
+    return el;
+  };
+  const showMark = (el, ms) => {
+    if (el) later(ms, () => el.classList.add("in", "pop"));
+  };
+  const drawShapes = (view, shapes, W, H, tags) => {
+    view.svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    view.svg.innerHTML = shapes.map((sh, i) => {
+      const d = shapePath(sh, W, H);
+      return `<g class="shape${sh.p ? "" : " box"}" data-i="${i}"><path class="ov-fill" d="${d}"/><path class="ov-case" d="${d}"/><path class="ov-line" d="${d}"/></g>`;
+    }).join("");
+    view.marks.innerHTML = tags
+      ? shapes.map((sh, i) => `<span class="cand-tag" data-i="${i}" style="left:${(((sh.b[0] + sh.b[2]) / 2) * 100).toFixed(2)}%;top:${(Math.max(0.07, sh.b[1]) * 100).toFixed(2)}%">${i + 1}</span>`).join("")
+      : "";
+    // Candidates that overlap in the image would stack their number tags: slide the later one sideways.
+    const fw = view.frame.clientWidth || 800, fh = view.frame.clientHeight || 450;
+    const placed = [];
+    Array.from(view.marks.querySelectorAll(".cand-tag"))
+      .map((tag) => ({ tag, x: (parseFloat(tag.style.left) / 100) * fw, y: (parseFloat(tag.style.top) / 100) * fh }))
+      .sort((a, b) => a.x - b.x)
+      .forEach((t) => {
+        let dx = 0;
+        while (placed.some((o) => Math.abs(o.x - (t.x + dx)) < 21 && Math.abs(o.y - t.y) < 19)) dx += 21;
+        placed.push({ x: t.x + dx, y: t.y });
+        if (dx) t.tag.style.marginLeft = `${dx}px`;
+      });
+    const els = Array.from(view.svg.querySelectorAll(".shape"));
+    els.forEach((el, i) => later(160 + i * 45, () => {
+      el.classList.add("in");
+      const tag = view.marks.querySelector(`.cand-tag[data-i="${i}"]`);
+      if (tag) tag.classList.add("in");
+    }));
+    return els;
+  };
+  const facts = (rows) => `<dl class="rv-facts">${rows.map(([k, v, cls]) => `<div${cls ? ` class="${cls}"` : ""}><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>`;
+  const deg1 = (v) => `${v < 9.95 ? v.toFixed(1) : v.toFixed(0)}&deg;`;
+  const deg2 = (v) => `${v < 1 ? v.toFixed(2) : v.toFixed(1)}&deg;`;
+  const OK = "&#10003;", NO = "&#10007;";
+
+  function applyMethod(it, m, first) {
+    const exo = views.exo;
+    const md = it.methods[m];
+    const right = md.pick === it.wearer;
+    exo.svg.querySelectorAll(".shape").forEach((el, i) => {
+      el.classList.toggle("pick", i === md.pick);
+      el.classList.toggle("bad", i === md.pick && !right);
+      el.classList.toggle("gt", i === it.wearer && !right);
+    });
+    exo.marks.querySelectorAll(".cand-tag").forEach((el, i) => {
+      el.classList.toggle("pick", i === md.pick);
+      el.classList.toggle("bad", i === md.pick && !right);
+    });
+    const mk = setMark(exo.marks, "pred", "pred", md.epi);
+    if (first) showMark(mk, 0);
+    else if (mk) mk.classList.add("in");
+    verdict.className = `rv-verdict ${right ? "ok" : "no"}`;
+    verdict.innerHTML = `${md.name} ${right ? OK : NO}`;
+    panel.querySelectorAll(".rv-m").forEach((b, i) => {
+      b.classList.toggle("active", i === m);
+      b.setAttribute("aria-pressed", String(i === m));
+    });
+  }
+
+  // The overlay timeline starts once the frame is on screen, so shapes never draw over an empty stage.
+  const whenReady = (img, fn) => {
+    if (img.complete && img.naturalWidth) {
+      fn();
+      return;
+    }
+    let done = false;
+    const go = () => {
+      if (done) return;
+      done = true;
+      img.removeEventListener("load", go);
+      fn();
+    };
+    img.addEventListener("load", go);
+    setTimeout(go, 1600);
+  };
+
+  function render(it) {
+    clearTimers();
+    const my = ++seq;
+    q(".rv-title b").textContent = it.title;
+    q(".rv-title span").textContent = it.tag || "";
+    q(".rv-count").textContent = `${idx + 1} / ${items.length}`;
+    const exo = views.exo;
+    const W = 1000, H = Math.round((1000 * it.h) / it.w);
+    exo.fig.style.setProperty("--ar", `${it.w} / ${it.h}`);
+    swapImg(exo.img, src(it, "exo"));
+    exo.svg.innerHTML = "";
+    exo.marks.innerHTML = "";
+    if (verdict) {
+      verdict.className = "rv-verdict";
+      verdict.textContent = "";
+    }
+    if (!dual) {
+      egoBox.classList.toggle("round", Boolean(it.er));
+      egoBox.style.setProperty("--ar", `${it.ew} / ${it.eh}`);
+      swapImg(egoImg, src(it, "ego"));
+    }
+
+    let start;
+    if (kind === "cmp") {
+      const ours = it.methods.length - 1;
+      let started = false, chosen = null;
+      panel.innerHTML = `
+        <div class="rv-mhead"><span>3D model</span><span>Pick</span></div>
+        <div class="rv-mlist" role="group" aria-label="3D model">
+          ${it.methods.map((m, i) => {
+            const right = m.pick === it.wearer;
+            return `<button type="button" class="rv-m ${right ? "ok" : "no"}${i === ours ? " ours" : ""}" data-m="${i}" aria-pressed="false"><span class="rv-m-name">${m.name}</span><span class="rv-m-pick">#${m.pick + 1} ${right ? OK : NO}</span></button>`;
+          }).join("")}
+        </div>
+        <p class="rv-mfoot"><span>Wearer</span><b>#${it.wearer + 1}</b></p>`;
+      panel.querySelectorAll(".rv-m").forEach((b) => b.addEventListener("click", () => {
+        chosen = Number(b.dataset.m);
+        if (!started) return;
+        clearTimers();
+        applyMethod(it, chosen, false);
+      }));
+      start = () => {
+        started = true;
+        drawShapes(exo, it.cands, W, H, true);
+        showMark(setMark(exo.marks, "true", "true", it.true), 420);
+        if (chosen != null || Motion.reduced) later(520, () => applyMethod(it, chosen != null ? chosen : ours, true));
+        else it.methods.forEach((_, m) => later(620 + m * 1500, () => applyMethod(it, m, m === 0)));
+      };
+    } else if (kind === "trackb") {
+      const present = it.said === "present";
+      panel.innerHTML = facts([
+        [it.words.length > 1 ? "Category words" : "Category word", it.words.join(", ")],
+        ["SAM 3 proposals", String(it.props.length)],
+        ["Angular offset", `${deg1(it.near)}<small>${present ? "&le;" : "&gt;"} &theta;<sup>&#8902;</sup></small>`],
+        ["Answer", present ? `present &middot; IoU ${it.iou.toFixed(2)}` : `absent ${OK}`, "ok"],
+      ]);
+      start = () => {
+        const els = drawShapes(exo, it.props, W, H, false);
+        later(760, () => {
+          if (present && els[it.pick]) els[it.pick].classList.add("pick");
+          verdict.className = "rv-verdict ok";
+          verdict.innerHTML = present ? `IoU ${it.iou.toFixed(2)}` : `absent ${OK}`;
+        });
+      };
+    } else {
+      const ego = views.ego;
+      main.style.setProperty("--ar-a", `${(it.w / it.h).toFixed(3)}fr`);
+      main.style.setProperty("--ar-b", `${(it.ew / it.eh).toFixed(3)}fr`);
+      ego.fig.style.setProperty("--ar", `${it.ew} / ${it.eh}`);
+      ego.fig.classList.toggle("round", Boolean(it.er));
+      swapImg(ego.img, src(it, "ego"));
+      ego.marks.innerHTML = "";
+      q('[data-a="x"]').innerHTML = `<small>&alpha;<sub>exo</sub></small>${deg2(it.ax)}`;
+      q('[data-a="g"]').innerHTML = `<small>&alpha;<sub>ego</sub></small>${deg2(it.ag)}`;
+      q('[data-n="g"]').textContent = it.gn ? `Exo camera, ${it.gn}` : "Exo camera, seen from ego";
+      start = () => {
+        drawShapes(exo, it.wearer ? [it.wearer] : [], W, H, false);
+        showMark(setMark(exo.marks, "true", "true", it.et), 420);
+        showMark(setMark(exo.marks, "pred", "pred", it.ep), 780);
+        showMark(setMark(ego.marks, "true", "true", it.gt), 560);
+        showMark(setMark(ego.marks, "pred", "pred", it.gp), 920);
+      };
+    }
+    whenReady(exo.img, () => {
+      if (my === seq) start();
+    });
+
+    Array.from(rail.children).forEach((b, i) => {
+      const on = i === idx;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", String(on));
+      if (on && rail.scrollWidth > rail.clientWidth) {
+        rail.scrollTo({ left: b.offsetLeft - (rail.clientWidth - b.offsetWidth) / 2, behavior: Motion.reduced ? "auto" : "smooth" });
+      }
+    });
+    const next = items[(idx + 1) % items.length];
+    if (next && next !== it) {
+      new Image().src = src(next, "exo");
+      new Image().src = src(next, "ego");
+    }
+  }
+
+  function select(i) {
+    const n = items.length;
+    idx = ((i % n) + n) % n;
+    render(items[idx]);
+  }
+
+  items.forEach((it, i) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "rv-th";
+    btn.title = it.title;
+    btn.setAttribute("aria-label", `Example ${i + 1}: ${it.title}`);
+    btn.setAttribute("aria-pressed", "false");
+    btn.innerHTML = `<img src="${src(it, "th")}" alt="" loading="lazy">`;
+    btn.addEventListener("click", () => select(i));
+    rail.appendChild(btn);
+  });
+  root.querySelectorAll(".rv-nav .th-btn").forEach((b) => b.addEventListener("click", () => select(idx + Number(b.dataset.step))));
+  root.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    select(idx + (e.key === "ArrowRight" ? 1 : -1));
+  });
+  if (layersBtn) {
+    layersBtn.addEventListener("click", () => {
+      const on = !layersBtn.classList.contains("on");
+      layersBtn.classList.toggle("on", on);
+      layersBtn.setAttribute("aria-pressed", String(on));
+      root.classList.toggle("plain", !on);
+    });
+  }
+
+  // Pairs differ in shape (16:9 + fisheye, 16:9 + 16:9): keep the row as tall as the tallest pair so the page does not jump.
+  const fitDual = () => {
+    if (!dual) return;
+    const cs = getComputedStyle(main);
+    if (cs.gridTemplateColumns.split(" ").length < 2) {
+      main.style.minHeight = "";
+      return;
+    }
+    const gap = parseFloat(cs.columnGap) || 0;
+    const cap = q(".rv-cap");
+    const capH = cap ? cap.offsetHeight + parseFloat(getComputedStyle(cap).marginTop) : 0;
+    const tallest = Math.max(...items.map((it) => (main.clientWidth - gap) / (it.w / it.h + it.ew / it.eh)));
+    main.style.minHeight = `${Math.ceil(tallest + capH)}px`;
+  };
+  if (dual && "ResizeObserver" in window) {
+    let seenW = -1;
+    new ResizeObserver(() => {
+      if (root.clientWidth === seenW) return;
+      seenW = root.clientWidth;
+      requestAnimationFrame(fitDual);
+    }).observe(root);
+  }
+
+  return {
+    count: items.length,
+    play() {
+      if (played) return;
+      if (!root.getClientRects().length) return;
+      played = true;
+      fitDual();
+      Motion.onView(root, () => {
+        if (idx < 0) select(0);
+      });
+    },
+  };
+}
+
+function initQualitative(resultsPromise) {
+  const tabs = Array.from(document.querySelectorAll("#trackTabs .track-tab"));
+  const panels = Array.from(document.querySelectorAll("#qualitative .tab-panel"));
+  const subBtns = Array.from(document.querySelectorAll("#trackASub .seg-btn"));
+  const subPanels = Array.from(document.querySelectorAll("#qtab-track-a .sub-panel"));
+  const note = $("trackNote");
+  const viewers = {};
+  const activeSub = () => (subBtns.find((b) => b.classList.contains("active")) || {}).dataset?.sub;
+  const play = (id) => {
+    if (viewers[id]) viewers[id].play();
+  };
+  const setNote = (tab) => {
+    if (note) note.innerHTML = `${tab.querySelector(".tt-desc").innerHTML}<span>${tab.querySelector(".tt-metric").innerHTML}</span>`;
+  };
+  tabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const target = tab.dataset.qtab;
+      tabs.forEach((t) => {
+        t.classList.toggle("active", t === tab);
+        t.setAttribute("aria-selected", String(t === tab));
+      });
+      panels.forEach((p) => p.classList.toggle("active", p.id === target));
+      setNote(tab);
+      play(target === "qtab-track-a" ? activeSub() : target);
+    });
+  });
+  if (tabs[0]) setNote(tabs[0]);
+
+  let peeked = false;
+  const peekWipe = () => {
+    const range = $("wipeRange");
+    if (peeked || Motion.reduced || !range) return;
+    peeked = true;
+    const from = Number(range.value), t0 = performance.now();
+    const tick = (now) => {
+      const x = Math.min(1, (now - t0) / 1500);
+      range.value = String(from + Math.sin(x * Math.PI * 2) * 22 * (1 - x * 0.35));
+      range.dispatchEvent(new Event("input"));
+      if (x < 1) requestAnimationFrame(tick);
+      else {
+        range.value = String(from);
+        range.dispatchEvent(new Event("input"));
+      }
+    };
+    setTimeout(() => requestAnimationFrame(tick), 450);
+  };
+  subBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
-      const target = btn.dataset.qtab;
-      qBtns.forEach((b) => b.classList.toggle("active", b === btn));
-      qPanels.forEach((p) => p.classList.toggle("active", p.id === target));
+      subBtns.forEach((b) => b.classList.toggle("active", b === btn));
+      subPanels.forEach((p) => p.classList.toggle("active", p.id === btn.dataset.sub));
+      play(btn.dataset.sub);
+      if (btn.dataset.sub === "qa-wipe") peekWipe();
     });
   });
 
@@ -1060,6 +1542,7 @@ function initQualitative(extraManifest) {
         <figcaption><span>${item.title}</span><span class="tag">${item.badge}</span></figcaption>
       </figure>
     `).join("");
+    Motion.stagger(grid, 55, Motion.gridCols(grid));
 
     const fBtns = document.querySelectorAll("#qualFilters .filter-pill");
     fBtns.forEach((btn) => {
@@ -1071,55 +1554,6 @@ function initQualitative(extraManifest) {
         });
       });
     });
-  }
-
-  const tbGrid = $("trackBGrid");
-  if (tbGrid) {
-    const names = {
-      trackb_present_fencing: "EgoHumans · fencing",
-      trackb_present_droid: "DROID · robot arm",
-      trackb_absent_egohumans: "EgoHumans · wearer out of view",
-      trackb_absent_comind: "CoMind · wearer out of view",
-    };
-    const cards = (extraManifest?.track_b || []).map((item) => {
-      const title = names[item.name] || item.name;
-      const badge = item.pred_present
-        ? `<span class="tag ok">present</span>`
-        : `<span class="tag no">absent</span>`;
-      return `
-        <figure class="tbc-card" data-lightbox="./assets/tracks/${item.name}.jpg" data-lb-title="Track B · ${title}">
-          <img src="./assets/tracks/${item.name}.jpg" alt="${title}" loading="lazy">
-          <figcaption><span>${title}</span>${badge}</figcaption>
-        </figure>`;
-    });
-    cards.push(`
-      <figure class="tbc-card" data-lightbox="./assets/tracks/dc_q_present.jpg" data-lb-title="Track B · simulated room, wearer visible">
-        <div class="pa-pair-grid">
-          <img src="./assets/tracks/dc_q_present.jpg" alt="Exo view, wearer visible" loading="lazy">
-          <img src="./assets/tracks/dc_q_ego.jpg" alt="Ego view" loading="lazy">
-        </div>
-        <figcaption><span>Simulated room · exo / ego</span><span class="tag ok">present</span></figcaption>
-      </figure>`);
-    cards.push(`
-      <figure class="tbc-card" data-lightbox="./assets/tracks/dc_q_absent.jpg" data-lb-title="Track B · simulated room, wearer out of view">
-        <div class="pa-pair-grid">
-          <img src="./assets/tracks/dc_q_absent.jpg" alt="Exo view, wearer not visible" loading="lazy">
-          <img src="./assets/tracks/dc_q_absent_ego.jpg" alt="Ego view" loading="lazy">
-        </div>
-        <figcaption><span>Simulated room · exo / ego</span><span class="tag no">absent</span></figcaption>
-      </figure>`);
-    tbGrid.innerHTML = cards.join("");
-  }
-
-  const tcGrid = $("trackCGrid");
-  if (tcGrid) {
-    const short = (t) => t.replace(" · Mutual Exo ↔ Ego Epipoles", "");
-    tcGrid.innerHTML = (extraManifest?.track_c || []).map((it) => `
-      <figure class="tbc-card" data-lightbox="${it.src}" data-lb-title="Track C · ${short(it.title)}" data-lb-sub="${it.sub}">
-        <img src="${it.src}" alt="${short(it.title)}" loading="lazy">
-        <figcaption><span>${short(it.title)}</span><span class="tag">exo ↔ ego</span></figcaption>
-      </figure>
-    `).join("");
   }
 
   const wipeRange = $("wipeRange");
@@ -1152,7 +1586,20 @@ function initQualitative(extraManifest) {
       });
     }
     selectWipe(0);
+    const wc = $("wipeCount");
+    if (wc) wc.textContent = String(wBtns.length);
   }
+
+  Promise.resolve(resultsPromise).then((res) => {
+    const data = res || {};
+    viewers["qa-compare"] = createViewer($("rvCompare"), "cmp", data.cmp);
+    viewers["qtab-track-b"] = createViewer($("rvTrackB"), "trackb", data.trackb);
+    viewers["qtab-track-c"] = createViewer($("rvTrackC"), "trackc", data.trackc);
+    const cc = $("cmpCount");
+    if (cc && data.cmp) cc.textContent = String(data.cmp.length);
+    const tab = tabs.find((t) => t.classList.contains("active"));
+    if (tab) play(tab.dataset.qtab === "qtab-track-a" ? activeSub() : tab.dataset.qtab);
+  });
 }
 
 const RADAR_DOMAINS = [
@@ -1181,6 +1628,7 @@ function initRadar() {
 
   const visible = RADAR_MODELS.map(() => true);
   let hoverIdx = -1;
+  let grow = Motion.reduced ? 1 : 0;
 
   const cx = 230, cy = 196, R = 142;
   const N = RADAR_DOMAINS.length;
@@ -1207,11 +1655,11 @@ function initRadar() {
     for (let m = RADAR_MODELS.length - 1; m >= 0; m--) {
       if (!visible[m]) continue;
       const mod = RADAR_MODELS[m];
-      const pts = mod.vals.map((v, i) => pt(i, v).map((n) => n.toFixed(1)).join(",")).join(" ");
+      const pts = mod.vals.map((v, i) => pt(i, v * grow).map((n) => n.toFixed(1)).join(",")).join(" ");
       html += `<polygon points="${pts}" fill="${mod.fill}" stroke="${mod.color}" stroke-width="${mod.width}" stroke-linejoin="round"/>`;
       if (m === 0) {
         for (let i = 0; i < N; i++) {
-          const [px, py] = pt(i, mod.vals[i]);
+          const [px, py] = pt(i, mod.vals[i] * grow);
           html += `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${i === hoverIdx ? 4.5 : 2.6}" fill="${mod.color}" stroke="#ffffff" stroke-width="1.2"/>`;
         }
       }
@@ -1270,25 +1718,49 @@ function initRadar() {
 
   renderSvg();
   updateTooltip();
+  if (!Motion.reduced) {
+    Motion.onView(svg.closest(".radar-card"), () => {
+      const t0 = performance.now();
+      const tick = (now) => {
+        const x = Math.min(1, (now - t0) / 1200);
+        grow = easeOut(x);
+        renderSvg();
+        if (x < 1) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+  }
 }
 
 function initBenchmarkTabs() {
+  const bar = $("benchTabBar");
   const btns = document.querySelectorAll("#benchTabBar .tab-btn");
   const panels = document.querySelectorAll("#results .tab-panel");
+  const moveInk = tabInk(bar);
   btns.forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = btn.dataset.tab;
       btns.forEach((b) => b.classList.toggle("active", b === btn));
       panels.forEach((p) => p.classList.toggle("active", p.id === target));
+      moveInk();
     });
   });
 }
 
 function initScrollSpy() {
   const links = Array.from(document.querySelectorAll("#navLinks .nav-link"));
-  const sections = links.map((a) => document.querySelector(a.getAttribute("href")));
+  const sections = links.map((a) => document.querySelector(a.dataset.spy || a.getAttribute("href")));
   if (!sections.length || !sections.every(Boolean)) return;
-  let queued = false;
+  const ink = document.querySelector("#navLinks .nav-ink");
+  let queued = false, shownAt = -1, inkW = -1;
+  const moveInk = (k) => {
+    const l = links[k];
+    if (!ink || !l.offsetWidth || (k === shownAt && l.offsetWidth === inkW)) return;
+    shownAt = k;
+    inkW = l.offsetWidth;
+    ink.style.width = `${l.offsetWidth}px`;
+    ink.style.transform = `translate3d(${l.offsetLeft}px, 0, 0)`;
+  };
   const update = () => {
     queued = false;
     const line = window.innerHeight * 0.35;
@@ -1298,6 +1770,7 @@ function initScrollSpy() {
     });
     if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) k = sections.length - 1;
     links.forEach((l, i) => l.classList.toggle("active", i === k));
+    moveInk(k);
   };
   const queue = () => {
     if (queued) return;
@@ -1306,6 +1779,7 @@ function initScrollSpy() {
   };
   window.addEventListener("scroll", queue, { passive: true });
   window.addEventListener("resize", queue);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(queue);
   update();
 }
 
@@ -1326,50 +1800,32 @@ function initCopyBibtex() {
 
 function initScrollEffects() {
   const nav = document.querySelector(".top-nav");
-  if (nav) {
-    const onScroll = () => nav.classList.toggle("scrolled", window.scrollY > 18);
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-  }
-
-  const revealEls = Array.from(document.querySelectorAll(".reveal"));
-  const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const showEl = (el) => {
-    if (el.classList.contains("in-view")) return;
-    el.classList.add("in-view");
-    setTimeout(() => el.classList.add("settled"), 900);
+  const bar = $("navProgress");
+  let ticking = false;
+  const onScroll = () => {
+    ticking = false;
+    const y = window.scrollY;
+    if (nav) nav.classList.toggle("scrolled", y > 18);
+    if (bar) {
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      bar.style.transform = `scaleX(${max > 0 ? Math.min(1, y / max).toFixed(4) : 0})`;
+    }
   };
+  onScroll();
+  window.addEventListener("scroll", () => {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(onScroll);
+  }, { passive: true });
+  window.addEventListener("resize", onScroll);
 
-  if (reduced || !("IntersectionObserver" in window)) {
-    revealEls.forEach(showEl);
-  } else {
-    revealEls.filter((el) => el.classList.contains("reveal-mount")).forEach((el) => {
-      requestAnimationFrame(() => showEl(el));
-    });
-    const obs = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) {
-          if (e.isIntersecting) {
-            showEl(e.target);
-            obs.unobserve(e.target);
-          }
-        }
-      },
-      { threshold: 0.01, rootMargin: "0px 0px -4% 0px" }
-    );
-    const pending = revealEls.filter((el) => !el.classList.contains("reveal-mount"));
-    pending.forEach((el) => obs.observe(el));
-    const sweepVisible = () => {
-      const vh = window.innerHeight || 900;
-      for (const el of pending) {
-        if (el.classList.contains("in-view")) continue;
-        const r = el.getBoundingClientRect();
-        if (r.top < vh * 0.96) showEl(el);
-      }
-    };
-    window.addEventListener("scroll", sweepVisible, { passive: true });
-    requestAnimationFrame(sweepVisible);
-  }
+  const reduced = Motion.reduced;
+  document.querySelectorAll("[data-stagger]").forEach((c) => Motion.stagger(c));
+  document.querySelectorAll(".reveal, [data-anim]").forEach((el) => {
+    if (el.classList.contains("reveal-mount")) requestAnimationFrame(() => Motion.show(el));
+    else Motion.watch(el);
+  });
+  requestAnimationFrame(Motion.sweep);
 
   const countEls = Array.from(document.querySelectorAll("[data-count]"));
   const animateCount = (el) => {
@@ -1412,7 +1868,11 @@ function initScrollEffects() {
 }
 
 async function boot() {
+  window.egoReady = true;
   let extraManifest = null;
+  const resultsPromise = fetch(withV("./assets/results/results.json"))
+    .then((res) => (res.ok ? res.json() : null))
+    .catch(() => null);
   try {
     const res = await fetch("./assets/site_catalog.json");
     if (res.ok) {
@@ -1429,7 +1889,7 @@ async function boot() {
   initMethodExplorer();
   initDepthCase();
   initDatasetSection();
-  initQualitative(extraManifest);
+  initQualitative(resultsPromise);
   initRadar();
   initBenchmarkTabs();
   initScrollSpy();

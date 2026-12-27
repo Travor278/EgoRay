@@ -17,10 +17,13 @@
   <link rel="preload" href="./assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/fonts/jbmono-latin.woff2" as="font" type="font/woff2" crossorigin>
   <script>
-    window.sceneBoot = { tag: "egohumans", files: ["json", "bin"].map((ext) => fetch(`./assets/scenes/egohumans.${ext}?v=20261227b`)) };
+    document.documentElement.classList.add("js");
+    // If the page script never starts, do not leave scroll-revealed content hidden.
+    setTimeout(() => { if (!window.egoReady) document.documentElement.classList.remove("js"); }, 6000);
+    window.sceneBoot = { tag: "egohumans", files: ["json", "bin"].map((ext) => fetch(`./assets/scenes/egohumans.${ext}?v=20261227c`)) };
   </script>
-  <link rel="stylesheet" href="./style.css?v=20261227b">
-  <link rel="modulepreload" href="./cloudfx.js?v=20261227b">
+  <link rel="stylesheet" href="./style.css?v=20261227c">
+  <link rel="modulepreload" href="./cloudfx.js?v=20261227c">
   <link rel="modulepreload" href="./vendor/three/three.module.min.js">
 
 </head>
@@ -59,23 +62,26 @@
         <a class="nav-link" href="#dataset">FindEgo-1M</a>
         <a class="nav-link" href="#qualitative">Results</a>
         <a class="nav-link" href="#speed">Benchmarks</a>
-        <a class="nav-link" href="#citation">BibTeX</a>
+        <a class="nav-link" href="#citation" data-spy="#abstract">BibTeX</a>
+        <i class="nav-ink" aria-hidden="true"></i>
       </div>
       <div class="nav-actions">
         <a class="nav-icon-btn" href="https://github.com/Travor278/EgoRay" target="_blank" rel="noopener" aria-label="GitHub" title="GitHub"><svg class="ic"><use href="#i-github"/></svg></a>
         <a class="nav-mini-btn" href="https://arxiv.org/abs/2611.34489" target="_blank" rel="noopener">Paper</a>
       </div>
     </div>
+    <i class="nav-progress" id="navProgress" aria-hidden="true"></i>
   </nav>
 
   <header class="hero" id="top">
     <div class="container">
-      <h1 class="pub-title reveal reveal-mount">
-        <span class="brand">Who Is Ego?<img class="hero-mascot" src="./assets/egoray-mascot.svg" alt="" width="175" height="115"></span>
+      <p class="hero-kicker reveal reveal-mount"><i></i>EgoRay &amp; FindEgo-1M<i></i></p>
+      <h1 class="pub-title reveal reveal-mount" style="--rev-delay:60ms">
+        <span class="brand"><span class="brand-t">Who Is <em>Ego</em>?</span><img class="hero-mascot" src="./assets/egoray-mascot.svg" alt="" width="175" height="115"></span>
         <span class="pub-sub">Scaling Cross-View Camera Wearer Identification and Segmentation beyond Humans</span>
       </h1>
 
-      <div class="pub-authors reveal reveal-mount" style="--rev-delay:70ms">
+      <div class="pub-authors reveal reveal-mount" style="--rev-delay:150ms">
         <span class="author">Yifan Jin<sup>1*</sup>,</span>
         <span class="author">Zheng Zhang<sup>2*</sup>,</span>
         <span class="author">Tianwen Qian<sup>3</sup>,</span>
@@ -85,7 +91,7 @@
         <span class="author">Yuqian Fu<sup>7&dagger;</sup></span>
       </div>
 
-      <div class="pub-affils reveal reveal-mount" style="--rev-delay:120ms">
+      <div class="pub-affils reveal reveal-mount" style="--rev-delay:210ms">
         <span><sup>1</sup>Central South University</span>
         <span><sup>2</sup>Fudan University</span>
         <span><sup>3</sup>East China Normal University</span>
@@ -95,11 +101,11 @@
         <span><sup>7</sup>KAUST</span>
       </div>
 
-      <div class="pub-notes reveal reveal-mount" style="--rev-delay:150ms">
+      <div class="pub-notes reveal reveal-mount" style="--rev-delay:250ms">
         <sup>*</sup>Equal contribution &nbsp;&middot;&nbsp; <sup>&dagger;</sup>Corresponding author
       </div>
 
-      <div class="pub-links reveal reveal-mount" style="--rev-delay:190ms">
+      <div class="pub-links reveal reveal-mount" style="--rev-delay:310ms">
         <a class="pill-btn primary" href="https://arxiv.org/abs/2611.34489" target="_blank" rel="noopener"><svg class="ic"><use href="#i-paper"/></svg><span>Paper</span></a>
         <a class="pill-btn" href="https://github.com/Travor278/EgoRay" target="_blank" rel="noopener"><svg class="ic"><use href="#i-github"/></svg><span>Code</span></a>
         <a class="pill-btn" href="https://huggingface.co/datasets/Travor278/FindEgo-1M" target="_blank" rel="noopener"><svg class="ic"><use href="#i-data"/></svg><span>FindEgo-1M</span></a>
@@ -111,7 +117,7 @@
 
   <section class="section demo-section" id="demo">
     <div class="container container-wide">
-      <div class="stage3d reveal reveal-mount" style="--rev-delay:240ms">
+      <div class="stage3d reveal reveal-mount" style="--rev-delay:400ms">
         <div class="stage3d-main">
           <aside class="s3-side">
             <figure class="s3-view">
@@ -158,7 +164,7 @@
         <div class="scene-strip" id="i3dThumbs" role="group" aria-label="Scenes"></div>
       </div>
 
-      <div class="kpi-row reveal">
+      <div class="kpi-row" data-stagger>
         <div class="kpi">
           <div class="kpi-num tnum" data-count="0.4 s">0.4 s</div>
           <div class="kpi-label">per query</div>
@@ -183,14 +189,12 @@
     </div>
   </section>
 
-  <section class="section" id="method">
+  <section class="section band" id="method">
     <div class="container container-wide">
-      <div class="sec-head reveal">
-        <span class="section-eyebrow"><span class="ey-idx">01</span>Method</span>
-        <div class="sec-body">
-          <h2 class="section-title">The wearer is where the ego camera is.</h2>
-          <p class="section-sub">EgoRay lifts the image pair to 3D and reads the answer off the geometry.</p>
-        </div>
+      <div class="sec-head" data-stagger>
+        <span class="section-eyebrow"><span class="ey-idx">01</span><i class="ey-rule"></i>Method</span>
+        <h2 class="section-title">The <em class="c-wear">wearer</em> is where the <em class="c-ego">ego camera</em> is.</h2>
+        <p class="section-sub">EgoRay lifts the image pair to 3D and reads the answer off the geometry.</p>
       </div>
 
       <div class="theater reveal" id="methodTheater" data-active-act="0">
@@ -555,37 +559,37 @@
 
   <section class="section" id="dataset">
     <div class="container container-wide">
-      <div class="sec-head reveal">
-        <span class="section-eyebrow"><span class="ey-idx">02</span>Dataset</span>
-        <div class="sec-body">
-          <h2 class="section-title">FindEgo-1M</h2>
-          <p class="section-sub">1.16M ego&ndash;exo pairs &middot; 12 wearer types &middot; 17 domains &middot; 111 test settings</p>
-        </div>
+      <div class="sec-head" data-stagger>
+        <span class="section-eyebrow"><span class="ey-idx">02</span><i class="ey-rule"></i>Dataset</span>
+        <h2 class="section-title">FindEgo-1M</h2>
+        <p class="section-sub">1.16M ego&ndash;exo pairs &middot; 12 wearer types &middot; 17 domains &middot; 111 test settings</p>
       </div>
 
       <div class="scale reveal">
-        <div class="scale-top">
-          <div class="scale-nums">
-            <span><b>569K</b><i class="sw real"></i>real</span>
-            <span><b>589K</b><i class="sw sim"></i>simulated</span>
+        <div class="scale-ends">
+          <div class="scale-end">
+            <b class="tnum" data-count="569K">569K</b>
+            <span class="scale-kind"><i class="sw real"></i>real</span>
+            <span class="scale-src">Harmony4D, CoMind, EgoHumans, CORE4D, V2X, DROID, ALOHA, MILUV, &hellip;</span>
           </div>
-          <div class="scale-facts">
-            <span>876K train queries</span>
-            <span>636K test queries</span>
-            <span>Gold tier 8.4%</span>
+          <div class="scale-end right">
+            <b class="tnum" data-count="589K">589K</b>
+            <span class="scale-kind">simulated<i class="sw sim"></i></span>
+            <span class="scale-src">Blender, Unreal and robot simulators</span>
           </div>
         </div>
         <div class="split-meter" role="img" aria-label="49 percent real, 51 percent simulated">
           <div class="split-seg real"></div>
           <div class="split-seg sim"></div>
         </div>
-        <div class="split-legend">
-          <span>Harmony4D, CoMind, EgoHumans, CORE4D, V2X, DROID, ALOHA, MILUV, &hellip;</span>
-          <span>Blender, Unreal and robot simulators</span>
+        <div class="scale-facts">
+          <span>876K train queries</span>
+          <span>636K test queries</span>
+          <span>Gold tier 8.4%</span>
         </div>
       </div>
 
-      <div class="levels-grid">
+      <div class="levels-grid" data-stagger>
         <div class="lvl-card"><span class="lvl-id"><span class="lvl-mark l0"><i></i><i></i><i></i><i></i></span>L0</span><h4>Seen site</h4><p>New recordings, known places</p></div>
         <div class="lvl-card"><span class="lvl-id"><span class="lvl-mark l1"><i></i><i></i><i></i><i></i></span>L1</span><h4>Seen domain</h4><p>New rooms, cities, forests</p></div>
         <div class="lvl-card"><span class="lvl-id"><span class="lvl-mark l2"><i></i><i></i><i></i><i></i></span>L2</span><h4>Unseen source</h4><p>New datasets and engines</p></div>
@@ -600,7 +604,7 @@
       </div>
       <div class="domain-mosaic" id="datasetMosaic"></div>
 
-      <div class="lens-panel">
+      <div class="lens-panel reveal">
         <div class="lens-hdr">
           <h3>Real-device lenses</h3>
           <span>8 ego lens profiles</span>
@@ -608,117 +612,118 @@
         <div class="lens-grid" id="lensGrid"></div>
       </div>
 
-      <div class="tracks-trio reveal">
-        <div class="track-card">
-          <span class="track-badge">Track A</span>
-          <h4>Who is ego?</h4>
-          <p>Pick the wearer among candidate masks.</p>
-          <div class="track-metric">&kappa;-Acc</div>
-        </div>
-        <div class="track-card">
-          <span class="track-badge">Track B</span>
-          <h4>Where is ego?</h4>
-          <p>Segment the wearer from a category word, or answer <em>absent</em>.</p>
-          <div class="track-metric">gIoU &middot; VA</div>
-        </div>
-        <div class="track-card">
-          <span class="track-badge">Track C</span>
-          <h4>Mutual localization</h4>
-          <p>Locate each camera in the other&rsquo;s image.</p>
-          <div class="track-metric">MA@5 / MA@15 &middot; &alpha;<sub>exo</sub></div>
-        </div>
-      </div>
-
-      <div class="cta-row">
+      <div class="cta-row reveal">
         <a class="pill-btn" href="https://huggingface.co/spaces/Travor278/FindEgo-1M" target="_blank" rel="noopener"><svg class="ic"><use href="#i-grid"/></svg><span>Browse the gallery</span><svg class="ic sm"><use href="#i-ext"/></svg></a>
       </div>
     </div>
   </section>
 
-  <section class="section" id="qualitative">
+  <section class="section band" id="qualitative">
     <div class="container container-wide">
-      <div class="sec-head reveal">
-        <span class="section-eyebrow"><span class="ey-idx">03</span>Results</span>
-        <div class="sec-body">
-          <h2 class="section-title">Qualitative results</h2>
-          <p class="section-sub">Click any image to enlarge.</p>
-        </div>
+      <div class="sec-head" data-stagger>
+        <span class="section-eyebrow"><span class="ey-idx">03</span><i class="ey-rule"></i>Results</span>
+        <h2 class="section-title">Three tracks, <em class="c-ego">one geometry</em></h2>
       </div>
 
-      <div class="tab-bar" role="tablist" id="qualTabBar">
-        <button type="button" class="tab-btn active" data-qtab="qtab-track-a">Track A</button>
-        <button type="button" class="tab-btn" data-qtab="qtab-wipe">Before / after</button>
-        <button type="button" class="tab-btn" data-qtab="qtab-compare">vs. 3D models</button>
-        <button type="button" class="tab-btn" data-qtab="qtab-track-b">Track B</button>
-        <button type="button" class="tab-btn" data-qtab="qtab-track-c">Track C</button>
+      <div class="track-tabs reveal" role="tablist" aria-label="Tracks" id="trackTabs">
+        <button type="button" class="track-tab active" role="tab" aria-selected="true" data-qtab="qtab-track-a">
+          <span class="tt-badge">Track A</span>
+          <span class="tt-q">Who is ego?</span>
+          <span class="tt-desc">Pick the wearer among candidate masks.</span>
+          <span class="tt-metric">&kappa;-Acc</span>
+        </button>
+        <button type="button" class="track-tab" role="tab" aria-selected="false" data-qtab="qtab-track-b">
+          <span class="tt-badge">Track B</span>
+          <span class="tt-q">Where is ego?</span>
+          <span class="tt-desc">Segment the wearer from a category word, or answer <em>absent</em>.</span>
+          <span class="tt-metric">gIoU &middot; VA</span>
+        </button>
+        <button type="button" class="track-tab" role="tab" aria-selected="false" data-qtab="qtab-track-c">
+          <span class="tt-badge">Track C</span>
+          <span class="tt-q">Mutual localization</span>
+          <span class="tt-desc">Locate each camera in the other&rsquo;s image.</span>
+          <span class="tt-metric">MA@5 / MA@15 &middot; &alpha;<sub>exo</sub></span>
+        </button>
       </div>
 
-      <div class="tab-panel active" id="qtab-track-a">
-        <div class="filter-row" id="qualFilters">
-          <button type="button" class="filter-pill active" data-qfilter="all">All <span class="cnt">20</span></button>
-          <button type="button" class="filter-pill" data-qfilter="real">Real <span class="cnt">5</span></button>
-          <button type="button" class="filter-pill" data-qfilter="extreme">Thermal &amp; sports <span class="cnt">4</span></button>
-          <button type="button" class="filter-pill" data-qfilter="humans">Indoor &amp; outdoor <span class="cnt">4</span></button>
-          <button type="button" class="filter-pill" data-qfilter="l3">Unseen wearers <span class="cnt">7</span></button>
-        </div>
-        <div class="qual-grid" id="qualGrid"></div>
-        <p class="legend-line"><span><i class="lg-mask"></i>predicted wearer</span><span><i class="lg-out"></i>other candidates</span><span><b class="c-cyan">+</b>predicted epipole</span><span><b class="c-gold">&#9675;</b>true epipole</span></p>
-      </div>
+      <p class="track-note" id="trackNote"></p>
 
-      <div class="tab-panel" id="qtab-wipe">
-        <div class="wipe-shell">
-          <div class="wipe-grid">
-            <div class="wipe-box" id="wipeExoBox">
-              <img id="wipeExoRaw" alt="Raw exo image" class="wipe-img">
-              <div class="wipe-clip" id="wipeExoClip">
-                <img id="wipeExoAnn" alt="EgoRay prediction" class="wipe-img">
-              </div>
-              <div class="wipe-handle" id="wipeHandle"><span class="wipe-knob"><svg class="ic"><use href="#i-prev"/></svg><svg class="ic"><use href="#i-next"/></svg></span></div>
-              <span class="wipe-lbl left">EgoRay</span>
-              <span class="wipe-lbl right">Input</span>
-              <input type="range" id="wipeRange" class="wipe-range" min="0" max="100" value="56" aria-label="Compare EgoRay prediction and input image">
-            </div>
-            <div class="wipe-ego-card">
-              <div class="wipe-ego-hd"><i class="dot ego"></i>Ego<span id="wipeTitle"></span></div>
-              <img id="wipeEgoImg" alt="Synchronized ego image">
-            </div>
+      <div class="tab-panel active" id="qtab-track-a" role="tabpanel">
+        <div class="sub-bar">
+          <div class="seg-switch" role="tablist" aria-label="Track A views" id="trackASub">
+            <button type="button" class="seg-btn active" data-sub="qa-gallery">Gallery <span class="cnt">20</span></button>
+            <button type="button" class="seg-btn" data-sub="qa-compare">vs. 3D models <span class="cnt" id="cmpCount"></span></button>
+            <button type="button" class="seg-btn" data-sub="qa-wipe">Before / after <span class="cnt" id="wipeCount"></span></button>
           </div>
-          <div class="scene-strip compact" id="wipeThumbs"></div>
+        </div>
+
+        <div class="sub-panel active" id="qa-gallery">
+          <div class="filter-row" id="qualFilters">
+            <button type="button" class="filter-pill active" data-qfilter="all">All <span class="cnt">20</span></button>
+            <button type="button" class="filter-pill" data-qfilter="real">Real <span class="cnt">5</span></button>
+            <button type="button" class="filter-pill" data-qfilter="extreme">Thermal &amp; sports <span class="cnt">4</span></button>
+            <button type="button" class="filter-pill" data-qfilter="humans">Indoor &amp; outdoor <span class="cnt">4</span></button>
+            <button type="button" class="filter-pill" data-qfilter="l3">Unseen wearers <span class="cnt">7</span></button>
+          </div>
+          <div class="qual-grid" id="qualGrid"></div>
+          <p class="legend-line"><span><i class="lg-mask"></i>predicted wearer</span><span><i class="lg-out"></i>other candidates</span><span><b class="c-cyan">+</b>predicted camera position</span><span><b class="c-gold">&#9675;</b>true camera position</span></p>
+        </div>
+
+        <div class="sub-panel" id="qa-compare">
+          <div class="rv" id="rvCompare" data-kind="cmp"></div>
+          <p class="legend-line"><span><i class="lg-mask"></i>predicted wearer</span><span><i class="lg-mask bad"></i>wrong pick</span><span><i class="lg-out dash"></i>wearer</span><span><b class="c-cyan">+</b>predicted camera position</span><span><b class="c-gold">&#9675;</b>true camera position</span></p>
+          <p class="table-note center">Shown: queries where the strongest of these baselines on that dataset picks the wrong candidate.</p>
+        </div>
+
+        <div class="sub-panel" id="qa-wipe">
+          <div class="wipe-shell">
+            <div class="wipe-grid">
+              <div class="wipe-box" id="wipeExoBox">
+                <img id="wipeExoRaw" alt="Raw exo image" class="wipe-img">
+                <div class="wipe-clip" id="wipeExoClip">
+                  <img id="wipeExoAnn" alt="EgoRay prediction" class="wipe-img">
+                </div>
+                <div class="wipe-handle" id="wipeHandle"><span class="wipe-knob"><svg class="ic"><use href="#i-prev"/></svg><svg class="ic"><use href="#i-next"/></svg></span></div>
+                <span class="wipe-lbl left">EgoRay</span>
+                <span class="wipe-lbl right">Input</span>
+                <input type="range" id="wipeRange" class="wipe-range" min="0" max="100" value="56" aria-label="Compare EgoRay prediction and input image">
+              </div>
+              <div class="wipe-ego-card">
+                <div class="wipe-ego-hd"><i class="dot ego"></i>Ego<span id="wipeTitle"></span></div>
+                <img id="wipeEgoImg" alt="Synchronized ego image">
+              </div>
+            </div>
+            <div class="scene-strip compact" id="wipeThumbs"></div>
+          </div>
+          <p class="legend-line"><span><i class="lg-mask"></i>predicted wearer</span><span><i class="lg-out"></i>other candidates</span><span><b class="c-cyan">+</b>predicted camera position</span><span><b class="c-gold">&#9675;</b>true camera position</span></p>
         </div>
       </div>
 
-      <div class="tab-panel" id="qtab-compare">
-        <div class="compare-hero">
-          <img src="./assets/qual/compare_baselines.jpg" alt="Depth Anything 3 and MapAnything vs. EgoRay on EgoHumans and V2X-Real" data-lightbox="./assets/qual/compare_baselines.jpg" data-lb-title="Prior 3D models vs. EgoRay" data-lb-sub="EgoHumans (top) and V2X-Real (bottom).">
-          <p class="table-note">Depth Anything 3 and MapAnything vs. EgoRay on EgoHumans and V2X-Real.</p>
-        </div>
+      <div class="tab-panel" id="qtab-track-b" role="tabpanel">
+        <div class="rv" id="rvTrackB" data-kind="trackb"></div>
+        <p class="legend-line"><span><i class="lg-mask"></i>predicted wearer</span><span><i class="lg-out"></i>other SAM&nbsp;3 proposals</span></p>
       </div>
 
-      <div class="tab-panel" id="qtab-track-b">
-        <div class="track-bc-grid" id="trackBGrid"></div>
-        <p class="table-note center">No candidate masks are given: SAM 3 proposes instances from a category word; EgoRay picks the wearer or answers <em>absent</em>.</p>
+      <div class="tab-panel" id="qtab-track-c" role="tabpanel">
+        <div class="rv" id="rvTrackC" data-kind="trackc"></div>
+        <p class="legend-line"><span><i class="lg-out"></i>wearer</span><span><b class="c-cyan">+</b>predicted camera position</span><span><b class="c-gold">&#9675;</b>true camera position</span></p>
       </div>
 
-      <div class="tab-panel" id="qtab-track-c">
-        <div class="track-bc-grid" id="trackCGrid"></div>
-      </div>
     </div>
   </section>
 
   <section class="section" id="speed">
     <div class="container container-wide">
-      <div class="sec-head reveal">
-        <span class="section-eyebrow"><span class="ey-idx">04</span>Benchmarks</span>
-        <div class="sec-body">
-          <h2 class="section-title">Fast and accurate</h2>
-          <p class="section-sub">0.4 s per query, including test-time adaptation.</p>
-        </div>
+      <div class="sec-head" data-stagger>
+        <span class="section-eyebrow"><span class="ey-idx">04</span><i class="ey-rule"></i>Benchmarks</span>
+        <h2 class="section-title">Fast and accurate</h2>
+        <p class="section-sub">0.4 s per query, including test-time adaptation.</p>
       </div>
 
       <div class="speed-grid">
         <div class="viz-card">
           <div class="fig-head"><span class="fig-no">Fig. 4</span><h3 class="viz-card-title">Accuracy vs. time</h3></div>
-          <svg class="chart-svg" viewBox="0 0 560 285" role="img" aria-label="Unseen accuracy vs. inference time">
+          <svg class="chart-svg" viewBox="0 0 560 285" role="img" aria-label="Unseen accuracy vs. inference time" data-anim>
             <rect x="64" y="18" width="144" height="84" rx="4" fill="#f1faf5"/>
             <g stroke="#eeebe4" stroke-width="1">
               <line x1="64" y1="228" x2="536" y2="228"/>
@@ -739,51 +744,65 @@
               <text x="300" y="257">3 s</text><text x="423" y="257">10 s</text><text x="517" y="257">25 s</text>
             </g>
             <text x="300" y="277" font-size="11.5" font-weight="600" fill="#55575d" text-anchor="middle">Seconds per query (log)</text>
-            <line x1="94" y1="50" x2="390" y2="100" stroke="#1a9769" stroke-width="1.4" stroke-dasharray="4 4" opacity="0.7"/>
-            <rect x="200" y="54" width="128" height="22" rx="4" fill="#ffffff" stroke="#b5e0c9"/>
-            <text x="264" y="69" font-size="10.5" font-weight="700" fill="#00784d" text-anchor="middle">18&times; faster &middot; +21.3</text>
-            <circle cx="420" cy="233" r="5.5" fill="#cfcbc0"/>
-            <text x="420" y="222" font-size="10.5" fill="#6c6e75" text-anchor="middle">InternVL3.5-38B</text>
-            <circle cx="300" cy="219" r="5.5" fill="#cfcbc0"/>
-            <text x="300" y="208" font-size="10.5" fill="#6c6e75" text-anchor="middle">Qwen3-VL-32B</text>
-            <circle cx="506" cy="113" r="6" fill="#a8a399"/>
-            <text x="498" y="131" font-size="11" font-weight="600" fill="#55575d" text-anchor="middle">GPT-6.1 Sol</text>
-            <circle cx="390" cy="100" r="6" fill="#a8a399"/>
-            <text x="390" y="118" font-size="11" font-weight="600" fill="#55575d" text-anchor="middle">GPT-6 Astra</text>
-            <circle cx="453" cy="82" r="6" fill="#6c6e75"/>
-            <text x="453" y="70" font-size="11" font-weight="600" fill="#3d3f45" text-anchor="middle">Claude Opus</text>
-            <circle cx="94" cy="50" r="13.5" fill="none" stroke="#1a9769" stroke-width="1" opacity="0.5"/>
-            <circle cx="94" cy="50" r="8" fill="#1a9769" stroke="#ffffff" stroke-width="2.5"/>
-            <text x="112" y="54" font-size="13" font-weight="700" fill="#00784d">EgoRay</text>
+            <g class="pt" style="--i:8">
+              <line x1="94" y1="50" x2="390" y2="100" stroke="#1a9769" stroke-width="1.4" stroke-dasharray="4 4" opacity="0.7"/>
+              <rect x="200" y="54" width="128" height="22" rx="4" fill="#ffffff" stroke="#b5e0c9"/>
+              <text x="264" y="69" font-size="10.5" font-weight="700" fill="#00784d" text-anchor="middle">18&times; faster &middot; +21.3</text>
+            </g>
+            <g class="pt" style="--i:1">
+              <circle cx="420" cy="233" r="5.5" fill="#cfcbc0"/>
+              <text x="420" y="222" font-size="10.5" fill="#6c6e75" text-anchor="middle">InternVL3.5-38B</text>
+            </g>
+            <g class="pt" style="--i:0">
+              <circle cx="300" cy="219" r="5.5" fill="#cfcbc0"/>
+              <text x="300" y="208" font-size="10.5" fill="#6c6e75" text-anchor="middle">Qwen3-VL-32B</text>
+            </g>
+            <g class="pt" style="--i:4">
+              <circle cx="506" cy="113" r="6" fill="#a8a399"/>
+              <text x="498" y="131" font-size="11" font-weight="600" fill="#55575d" text-anchor="middle">GPT-6.1 Sol</text>
+            </g>
+            <g class="pt" style="--i:2">
+              <circle cx="390" cy="100" r="6" fill="#a8a399"/>
+              <text x="390" y="118" font-size="11" font-weight="600" fill="#55575d" text-anchor="middle">GPT-6 Astra</text>
+            </g>
+            <g class="pt" style="--i:3">
+              <circle cx="453" cy="82" r="6" fill="#6c6e75"/>
+              <text x="453" y="70" font-size="11" font-weight="600" fill="#3d3f45" text-anchor="middle">Claude Opus</text>
+            </g>
+            <g class="pt" style="--i:6">
+              <circle cx="94" cy="50" r="13.5" fill="none" stroke="#1a9769" stroke-width="1" opacity="0.5"/>
+              <circle cx="94" cy="50" r="8" fill="#1a9769" stroke="#ffffff" stroke-width="2.5"/>
+              <text x="112" y="54" font-size="13" font-weight="700" fill="#00784d">EgoRay</text>
+            </g>
           </svg>
         </div>
 
         <div class="viz-card">
           <div class="fig-head"><span class="fig-no">Fig. 5</span><h3 class="viz-card-title">Seconds per query</h3></div>
-          <div class="speed-bars">
+          <div class="speed-bars" data-anim>
             <div class="sp-row ours">
               <div class="sp-row-top"><span class="sp-name">EgoRay</span><span class="sp-meta">0.4 s</span></div>
-              <div class="sp-track"><div class="sp-fill" style="width:2.5%"></div></div>
+              <div class="sp-track"><div class="sp-fill" style="--i:0;width:2.5%"></div></div>
             </div>
             <div class="sp-row">
               <div class="sp-row-top"><span class="sp-name">Qwen3-VL-32B</span><span class="sp-meta">3.0 s <span class="sp-badge">7.5&times;</span></span></div>
-              <div class="sp-track"><div class="sp-fill" style="width:13.4%"></div></div>
+              <div class="sp-track"><div class="sp-fill" style="--i:1;width:13.4%"></div></div>
             </div>
             <div class="sp-row">
               <div class="sp-row-top"><span class="sp-name">GPT-6 Astra</span><span class="sp-meta">7.2 s <span class="sp-badge">18&times;</span></span></div>
-              <div class="sp-track"><div class="sp-fill" style="width:32.1%"></div></div>
+              <div class="sp-track"><div class="sp-fill" style="--i:2;width:32.1%"></div></div>
             </div>
             <div class="sp-row">
               <div class="sp-row-top"><span class="sp-name">InternVL3.5-38B</span><span class="sp-meta">9.7 s <span class="sp-badge">24&times;</span></span></div>
-              <div class="sp-track"><div class="sp-fill" style="width:43.3%"></div></div>
+              <div class="sp-track"><div class="sp-fill" style="--i:3;width:43.3%"></div></div>
             </div>
             <div class="sp-row">
               <div class="sp-row-top"><span class="sp-name">Claude Opus</span><span class="sp-meta">13.4 s <span class="sp-badge">33.5&times;</span></span></div>
-              <div class="sp-track"><div class="sp-fill" style="width:59.8%"></div></div>
+              <div class="sp-track"><div class="sp-fill" style="--i:4;width:59.8%"></div></div>
             </div>
             <div class="sp-row">
               <div class="sp-row-top"><span class="sp-name">GPT-6.1 Sol</span><span class="sp-meta">22.4 s <span class="sp-badge">56&times;</span></span></div>
-              <div class="sp-track"><div class="sp-fill" style="width:100%"></div></div>
+              <div class="sp-track"><div class="sp-fill" style="--i:5;width:100%"></div></div>
             </div>
           </div>
         </div>
@@ -946,41 +965,33 @@
     </div>
   </section>
 
-  <section class="section" id="abstract">
-    <div class="container container-wide">
-      <div class="sec-head sec-text reveal">
-        <h2 class="section-eyebrow"><span class="ey-idx">05</span>Abstract</h2>
-        <div class="sec-body">
-          <p class="abstract-body">
-              Given synchronized first-person (ego) and third-person (exo) images, camera wearer identification asks <em>who is ego</em>.
-              We extend the task beyond humans to robots, vehicles, animals, and drones, and broaden it to open-vocabulary wearer segmentation
-              with absence prediction and mutual camera localization. We introduce <strong>FindEgo-1M</strong> (1.16M ego&ndash;exo pairs, 12 wearer types,
-              17 domains, 111 test settings) and <strong>EgoRay</strong>, which lifts an ego&ndash;exo pair into 3D via VGGT-&Omega; and ranks candidates by
-              angular offset and distance to the predicted ego camera (the epipole). Without task-specific training, <strong>EgoRay-ZS</strong> reaches
-              <strong>78.0%</strong> on TF2023 (vs. 52.9% for dataset-trained PEN). With pose-supervised LoRA training and label-free test-time adaptation,
-              <strong>EgoRay</strong> achieves <strong>87.1 / 77.7</strong> seen/unseen &kappa;-Acc on FindEgo-1M&mdash;outperforming GPT-6 Astra by
-              <strong>+31.6 / +21.3</strong> points while running <strong>18&times;</strong> faster (0.4s/query).
-          </p>
-        </div>
+  <section class="section band" id="abstract">
+    <div class="container">
+      <div class="sec-head" data-stagger>
+        <span class="section-eyebrow"><span class="ey-idx">05</span><i class="ey-rule"></i>Paper</span>
+        <h2 class="section-title">Abstract</h2>
       </div>
-    </div>
-  </section>
-
-  <section class="section" id="citation">
-    <div class="container container-wide">
-      <div class="sec-head sec-text reveal">
-        <h2 class="section-eyebrow"><span class="ey-idx">06</span>BibTeX</h2>
-        <div class="sec-body">
-          <div class="bib-wrap">
-            <button type="button" class="copy-btn" id="copyBibBtn">Copy</button>
-            <pre><code id="bibtexCode">@article{jin2026whoego,
+      <p class="abstract-body reveal">
+        Given synchronized first-person (ego) and third-person (exo) images, camera wearer identification asks <em>who is ego</em>.
+        We extend the task beyond humans to robots, vehicles, animals, and drones, and broaden it to open-vocabulary wearer segmentation
+        with absence prediction and mutual camera localization. We introduce <strong>FindEgo-1M</strong> (1.16M ego&ndash;exo pairs, 12 wearer types,
+        17 domains, 111 test settings) and <strong>EgoRay</strong>, which lifts an ego&ndash;exo pair into 3D via VGGT-&Omega; and ranks candidates by
+        angular offset and distance to the predicted ego camera (the epipole). Without task-specific training, <strong>EgoRay-ZS</strong> reaches
+        <strong>78.0%</strong> on TF2023 (vs. 52.9% for dataset-trained PEN). With pose-supervised LoRA training and label-free test-time adaptation,
+        <strong>EgoRay</strong> achieves <strong>87.1 / 77.7</strong> seen/unseen &kappa;-Acc on FindEgo-1M&mdash;outperforming GPT-6 Astra by
+        <strong>+31.6 / +21.3</strong> points while running <strong>18&times;</strong> faster (0.4s/query).
+      </p>
+      <div class="bib reveal" id="citation">
+        <div class="bib-head">
+          <h3>BibTeX</h3>
+          <button type="button" class="copy-btn" id="copyBibBtn">Copy</button>
+        </div>
+        <pre><code id="bibtexCode">@article{jin2026whoego,
   title   = {Who Is Ego? Scaling Cross-View Camera Wearer Identification and Segmentation beyond Humans},
   author  = {Jin, Yifan and Zhang, Zheng and Qian, Tianwen and Wang, Dong and Zhao, Bo and Fu, Yanwei and Fu, Yuqian},
   journal = {arXiv preprint arXiv:2611.34489},
   year    = {2026}
 }</code></pre>
-          </div>
-        </div>
       </div>
     </div>
   </section>
@@ -1013,6 +1024,6 @@
     </div>
   </div>
 
-  <script type="module" src="./main.js?v=20261227b"></script>
+  <script type="module" src="./main.js?v=20261227c"></script>
 </body>
 </html>

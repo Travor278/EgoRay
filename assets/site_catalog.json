@@ -101,45 +101,5 @@
       "n_views": 2,
       "note": "FindEgo-1M underwater coral reef \u00b7 5 sea turtles \u00b7 0.07\u00b0 epipole error"
     }
-  ],
-  "track_b": [
-    {
-      "name": "trackb_present_fencing",
-      "props": 4,
-      "best_near": 0.03,
-      "behind": false,
-      "pred_present": true,
-      "gt_absent": false
-    },
-    {
-      "name": "trackb_present_droid",
-      "props": 2,
-      "best_near": 0.28,
-      "behind": false,
-      "pred_present": true,
-      "gt_absent": false
-    },
-    {
-      "name": "trackb_absent_egohumans",
-      "props": 4,
-      "best_near": 16.25,
-      "behind": false,
-      "pred_present": false,
-      "gt_absent": true
-    }
-  ],
-  "track_c": [
-    {
-      "src": "./assets/tracks/trackc_v2xreal.jpg",
-      "title": "Real Urban Vehicles (V2X-Real) \u00b7 Mutual Exo \u2194 Ego Epipoles",
-      "sub": "Left: roadside camera locates the ego vehicle (amber +). Right: vehicle dashcam locates the roadside camera (blue +).",
-      "badge": "Real \u00b7 L3 \u00b7 0.10\u00b0"
-    },
-    {
-      "src": "./assets/tracks/trackc_egohumans_fencing.jpg",
-      "title": "Real Indoor Fencing (EgoHumans) \u00b7 Mutual Exo \u2194 Ego Epipoles",
-      "sub": "Left: studio camera locates fencer #3's Aria glasses (amber +). Right: fisheye Aria view locates the studio camera (blue +).",
-      "badge": "Real \u00b7 L2 \u00b7 0.06\u00b0"
-    }
   ]
 }
