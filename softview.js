@@ -1,4 +1,4 @@
-import { PALETTE, LOOK, CloudRaster, loadCloud, fitView, sway, settlePins } from "./cloudfx.js?v=20261226c";
+import { PALETTE, LOOK, CloudRaster, loadCloud, fitView, sway, settlePins } from "./cloudfx.js?v=20261227a";
 
 const FOV = (LOOK.fov * Math.PI) / 180;
 const NEAR = 0.05;

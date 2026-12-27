@@ -332,13 +332,17 @@ export function sway(t) {
   return [e * LOOK.swayAz * Math.sin(t * LOOK.swayRate), e * LOOK.swayEl * Math.sin(t * LOOK.swayRateEl)];
 }
 
+const PIN_SIDE = [[1, 0], [1, -1], [1, 1], [-1, 0], [-1, -1], [-1, 1], [0, -1], [0, 1]];
+const PIN_OVER = [[0, -1], [1, -1], [-1, -1], [1, 0], [-1, 0], [0, 1], [1, 1], [-1, 1]];
 const PIN_KIND = {
-  wearer: { rank: 0, side: -1, gap: 15, dot: 6 },
-  ego: { rank: 1, side: 1, gap: 11, dot: 4 },
-  exo: { rank: 2, side: 1, gap: 11, dot: 4 },
-  other: { rank: 3, side: 1, gap: 8, dot: 5 },
+  wearer: { rank: 0, slots: PIN_SIDE, side: -1, gap: 15, dot: 6 },
+  ego: { rank: 1, slots: PIN_SIDE, side: 1, gap: 11, dot: 4 },
+  over: { rank: 1, slots: PIN_OVER, side: 1, gap: 14, dot: 4 },
+  exo: { rank: 2, slots: PIN_SIDE, side: 1, gap: 11, dot: 4 },
+  other: { rank: 3, slots: PIN_SIDE, side: 1, gap: 8, dot: 5 },
+  aside: { rank: 4, slots: PIN_SIDE, side: -1, gap: 20, dot: 0 },
+  note: { rank: 4, slots: PIN_OVER, side: 1, gap: 9, dot: 0 },
 };
-const PIN_SLOTS = [[1, 0], [1, -1], [1, 1], [-1, 0], [-1, -1], [-1, 1], [0, -1], [0, 1]];
 const PIN_EDGE = 4;
 const PIN_EASE = 4;
 const PIN_KEEP = 0.7;
@@ -361,7 +365,7 @@ export function settlePins(pins, w, h) {
   for (const p of live) {
     const k = PIN_KIND[p.kind];
     const [x, y] = p.at;
-    const side = (s) => [PIN_SLOTS[s][0] * k.side, PIN_SLOTS[s][1], PIN_SLOTS[s][0] ? 2 : k.gap];
+    const side = (s) => [k.slots[s][0] * k.side, k.slots[s][1], k.slots[s][0] ? 2 : k.gap];
     const box = (s) => {
       const [sx, sy, lift] = side(s);
       const x0 = x + (sx > 0 ? k.gap : sx < 0 ? -k.gap - p.w : -p.w / 2);
@@ -384,7 +388,7 @@ export function settlePins(pins, w, h) {
     if (now > 0) {
       let low = now * PIN_KEEP;
       search: for (const pad of [PIN_EASE, 0]) {
-        for (let i = 0; i < PIN_SLOTS.length; i++) {
+        for (let i = 0; i < k.slots.length; i++) {
           const c = cost(i, i ? pad : 0);
           if (c < low) {
             low = c;

@@ -1,4 +1,4 @@
-import { PALETTE, LOOK, CloudRaster, loadCloud } from "./cloudfx.js?v=20261226c";
+import { PALETTE, LOOK, CloudRaster, loadCloud, settlePins } from "./cloudfx.js?v=20261227a";
 
 const DEFAULT_SCENES = [
   { tag: "egohumans", title: "Real Humans · Outdoor Tagging", short: "Real Humans", badge: "Real · L2", isReal: true },
@@ -266,36 +266,137 @@ const THEATER_ACTS = [
 function loadMathImage(name) {
   const img = new Image();
   img.src = `./assets/math/${name}.svg`;
+  img.alt = "";
   return img;
 }
 
-function createActBPointCloud(canvas) {
-  const mathImgs = {
-    e: loadMathImage("e_exo"),
-    phi: loadMathImage("phi_u"),
-    d: loadMathImage("d_u"),
-    c: loadMathImage("c_hat"),
+const ACTB = {
+  target: [0.32, -0.06, 0.32],
+  dist: 4.55,
+  az: 0.24,
+  swing: 0.34,
+  el: 0.46,
+  nod: 0.06,
+  fov: 42,
+  arc: 0.556,
+  top: 40,
+  edge: 8,
+};
+
+function actBLens(az, el, D) {
+  const t = ACTB.target;
+  const eye = [t[0] + D * Math.cos(el) * Math.sin(az), t[1] + D * Math.sin(el), t[2] + D * Math.cos(el) * Math.cos(az)];
+  const f = [(t[0] - eye[0]) / D, (t[1] - eye[1]) / D, (t[2] - eye[2]) / D];
+  const rl = Math.hypot(f[0], f[2]);
+  const r = [-f[2] / rl, 0, f[0] / rl];
+  const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+  return { eye, f, r, u };
+}
+
+function actBCast(cam, q) {
+  const dx = q[0] - cam.eye[0], dy = q[1] - cam.eye[1], dz = q[2] - cam.eye[2];
+  const z = dx * cam.f[0] + dy * cam.f[1] + dz * cam.f[2];
+  return [(dx * cam.r[0] + dy * cam.r[1] + dz * cam.r[2]) / z, -(dx * cam.u[0] + dy * cam.u[1] + dz * cam.u[2]) / z, z];
+}
+
+function actBFrame(meta, w, h, fl, k) {
+  const { start, end } = meta.ray;
+  const marks = [
+    [meta.exo_cam.origin, 10, 14 + 40 * k, 14, 14],
+    [meta.ego_cam.origin, 18, 18, 16 + 30 * k, 10],
+    [start.map((v, i) => (v + end[i]) / 2), 22 + 50 * k, 0, 0, 0],
+  ];
+  for (const c of meta.candidates) {
+    if (c.pos) marks.push(c.is_wearer ? [c.pos, 17 + 82 * k, 14, 14, 14] : [c.pos, 8, 10 + 30 * k, 14, 14]);
+  }
+  const span = (cam) => {
+    const s = [Infinity, -Infinity, Infinity, -Infinity];
+    for (const [q, left, right, up, down] of marks) {
+      const c = actBCast(cam, q);
+      s[0] = Math.min(s[0], c[0] * fl - left);
+      s[1] = Math.max(s[1], c[0] * fl + right);
+      s[2] = Math.min(s[2], c[1] * fl - up);
+      s[3] = Math.max(s[3], c[1] * fl + down);
+    }
+    return s;
   };
-  const ctx = canvas ? canvas.getContext("2d") : null;
+  const spans = (D) => {
+    const all = [];
+    for (const side of [-1, 0, 1]) {
+      for (const tilt of [-1, 0, 1]) all.push(span(actBLens(ACTB.az + side * ACTB.swing, ACTB.el + tilt * ACTB.nod, D)));
+    }
+    return all;
+  };
+  const x0 = ACTB.edge, x1 = w - ACTB.edge, y0 = ACTB.top, y1 = h - ACTB.edge;
+  const cx = w * 0.5, cy = h * 0.52;
+  if (spans(ACTB.dist).every((s) => cx + s[0] >= x0 && cx + s[1] <= x1 && cy + s[2] >= y0 && cy + s[3] <= y1)) {
+    return { w, h, D: ACTB.dist, centre: () => [cx, cy] };
+  }
+  let near = ACTB.dist / 2, far = ACTB.dist * 4;
+  for (let i = 0; i < 20; i++) {
+    const D = (near + far) / 2;
+    if (spans(D).every((s) => s[1] - s[0] <= x1 - x0 && s[3] - s[2] <= y1 - y0)) far = D;
+    else near = D;
+  }
+  return {
+    w, h, D: far,
+    centre: (cam) => {
+      const s = span(cam);
+      return [(x0 + x1 - s[0] - s[1]) / 2, (y0 + y1 - s[2] - s[3]) / 2];
+    },
+  };
+}
+
+function createActBPointCloud(canvas, layer) {
+  const ctx = canvas.getContext("2d");
   const raster = new CloudRaster();
+  const pins = [];
+  const pin = {};
   let meta = null;
+  let view = null;
+  let scale = 0;
   let nextAt = 0;
   let lastKey = "";
+
+  const addPin = (name, kind, cls, body, color) => {
+    const el = document.createElement("div");
+    el.className = `i3d-pin ${cls}`;
+    el.style.display = "none";
+    if (color) el.style.setProperty("--pin", color);
+    el.append(body);
+    layer.appendChild(el);
+    pin[name] = { el, kind, at: null, img: cls === "note" ? body : null };
+    pins.push(pin[name]);
+  };
+  const addNote = (name, kind, file, color, height) => {
+    const img = loadMathImage(file);
+    img.style.setProperty("--h", `${height}px`);
+    addPin(name, kind, "note", img, color);
+  };
+  const drawn = (q) => !q.img || (q.img.complete && q.img.naturalWidth > 0);
+
   loadCloud("egohumans").then((scene) => {
     raster.build(scene, { fade: 0.34, filter: (x, y, z) => y <= 1.45 && z >= -2.3 && z <= 2.6 });
+    for (const c of scene.meta.candidates) {
+      if (!c.pos) continue;
+      if (c.is_wearer) addPin(`#${c.id}`, "wearer", "wearer", `Wearer #${c.id}`);
+      else addPin(`#${c.id}`, "other", "other", `#${c.id}`);
+    }
+    addPin("exo", "exo", "exo", "Exo");
+    addNote("c", "over", "c_hat", PALETTE.ego, 22);
+    addNote("e", "aside", "e_exo", PALETTE.ego, 22);
+    addNote("phi", "note", "phi_u", PALETTE.violet, 19);
+    addNote("d", "note", "d_u", PALETTE.ink2, 22);
     meta = scene.meta;
   }).catch(() => {});
 
   function render(p, time) {
-    if (!ctx) return;
     const now = performance.now();
     if (now < nextAt) return;
+    const cssW = canvas.clientWidth, cssH = canvas.clientHeight;
+    if (cssW < 40 || cssH < 40) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const cssW = Math.max(300, canvas.clientWidth || 720);
-    const cssH = Math.max(220, canvas.clientHeight || 430);
-    const k = Math.max(0.74, Math.min(1, cssW / 620));
-    const font = `600 ${(13.5 * k).toFixed(1)}px "Inter Variable", Inter, sans-serif`;
-    const ready = Object.values(mathImgs).filter((m) => m.complete && m.naturalWidth).length;
+    const ready = pins.filter(drawn).length;
     const key = [p.toFixed(3), time.toFixed(2), cssW, cssH, dpr, meta ? 1 : 0, ready].join("|");
     if (key === lastKey) return;
     lastKey = key;
@@ -318,22 +419,21 @@ function createActBPointCloud(canvas) {
       return;
     }
 
-    const az = 0.24 + 0.34 * Math.sin(time * 0.38);
-    const el = 0.46 + 0.06 * Math.sin(time * 0.29 + 0.7);
-    const D = 4.55;
-    const tgt = [0.32, -0.06, 0.32];
-    const eye = [tgt[0] + D * Math.cos(el) * Math.sin(az), tgt[1] + D * Math.sin(el), tgt[2] + D * Math.cos(el) * Math.cos(az)];
-    const f = [(tgt[0] - eye[0]) / D, (tgt[1] - eye[1]) / D, (tgt[2] - eye[2]) / D];
-    const rl = Math.hypot(f[0], f[2]);
-    const r = [-f[2] / rl, 0, f[0] / rl];
-    const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
-    const fl = (cssH * 0.5) / Math.tan((42 * Math.PI) / 360);
-    const cam = { eye, f, r, u, fl, cx: cssW * 0.5, cy: cssH * 0.52 };
+    const k = Math.max(0.74, Math.min(1, cssW / 620));
+    if (k !== scale) {
+      scale = k;
+      layer.style.setProperty("--k", k.toFixed(3));
+      for (const q of pins) q.w = 0;
+    }
+    const fl = (cssH * 0.5) / Math.tan((ACTB.fov * Math.PI) / 360);
+    if (!view || view.w !== cssW || view.h !== cssH) view = actBFrame(meta, cssW, cssH, fl, k);
+    const D = view.D;
+    const cam = actBLens(ACTB.az + ACTB.swing * Math.sin(time * 0.38), ACTB.el + ACTB.nod * Math.sin(time * 0.29 + 0.7), D);
+    cam.fl = fl;
+    [cam.cx, cam.cy] = view.centre(cam);
     const proj = (q) => {
-      const dx = q[0] - eye[0], dy = q[1] - eye[1], dz = q[2] - eye[2];
-      const z = dx * f[0] + dy * f[1] + dz * f[2];
-      if (z <= 0.1) return null;
-      return [cam.cx + ((dx * r[0] + dy * r[1] + dz * r[2]) / z) * fl, cam.cy - ((dx * u[0] + dy * u[1] + dz * u[2]) / z) * fl, z];
+      const c = actBCast(cam, q);
+      return c[2] <= 0.1 ? null : [cam.cx + c[0] * fl, cam.cy + c[1] * fl, c[2]];
     };
 
     raster.resize(cssW, cssH, dpr);
@@ -346,8 +446,8 @@ function createActBPointCloud(canvas) {
     for (let band = 0; band < 3; band++) {
       ctx.globalAlpha = 0.22 + 0.24 * band;
       ctx.beginPath();
-      for (let k = -4; k <= 4; k++) {
-        const o = k * 0.52;
+      for (let i = -4; i <= 4; i++) {
+        const o = i * 0.52;
         for (let j = 0; j < S; j++) {
           const u0 = (j / S) * 2 * G - G, u1 = ((j + 1) / S) * 2 * G - G;
           const fade = 1 - clamp((Math.hypot(o, (u0 + u1) / 2) / G - 0.3) / 0.7);
@@ -380,11 +480,10 @@ function createActBPointCloud(canvas) {
     };
 
     const frustum = (spec, color, alpha) => {
-      if (alpha <= 0.01) return null;
       const po = proj(spec.origin);
       const pcs = spec.corners.map(proj);
       const ptip = proj(spec.tip);
-      if (!po || pcs.some((c) => !c)) return null;
+      if (alpha <= 0.01 || !po || pcs.some((c) => !c)) return po;
       ctx.save();
       ctx.lineJoin = "round";
       ctx.fillStyle = color;
@@ -409,64 +508,52 @@ function createActBPointCloud(canvas) {
       return po;
     };
 
-    const chip = (x, y, text, color, dx = 10, dy = -10, left = false) => {
-      ctx.save();
-      ctx.font = font;
-      const w = ctx.measureText(text).width + 14 * k, h = 23 * k;
-      const bx = Math.max(6, Math.min(cssW - w - 6, left ? x - w - dx * k : x + dx * k));
-      const by = Math.max(40, Math.min(cssH - h - 6, y + dy * k - h * 0.5));
-      ctx.fillStyle = "#ffffff";
-      ctx.beginPath(); ctx.roundRect(bx - 1, by - 1, w + 2, h + 2, 5); ctx.fill();
-      ctx.fillStyle = color;
-      ctx.beginPath(); ctx.roundRect(bx, by, w, h, 4); ctx.fill();
-      ctx.fillStyle = "#ffffff";
-      ctx.textBaseline = "middle";
-      ctx.fillText(text, bx + 7 * k, by + h * 0.5 + 0.5);
-      ctx.restore();
+    for (const q of pins) q.at = null;
+    const place = (q, at, alpha) => {
+      if (!at || !drawn(q)) return;
+      q.at = at;
+      q.el.style.opacity = alpha.toFixed(2);
     };
-
-    const mathTag = (x, y, img, color, hPx, dx = 10, dy = -10, alpha = 1) => {
-      if (!img.complete || !img.naturalWidth) return;
-      const ih = hPx * k;
-      const iw = (img.naturalWidth / img.naturalHeight) * ih;
-      const w = iw + 12 * k, h = ih + 8 * k;
-      const bx = Math.max(6, Math.min(cssW - w - 6, x + dx * k));
-      const by = Math.max(40, Math.min(cssH - h - 6, y + dy * k - h * 0.5));
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = "rgba(255,255,255,0.96)";
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.roundRect(bx, by, w, h, 4);
-      ctx.fill();
-      ctx.stroke();
-      ctx.drawImage(img, bx + 6 * k, by + 4 * k, iw, ih);
-      ctx.restore();
-    };
+    const between = (a, b) => [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
 
     const pExo = frustum(meta.exo_cam, PALETTE.exo, easeOut(p / 0.1));
     const pEgo = frustum(meta.ego_cam, PALETTE.ego, easeOut((p - 0.04) / 0.12));
+    place(pin.exo, pExo, easeOut(p / 0.1));
+    place(pin.c, pEgo, clamp((p - 0.14) / 0.05));
 
     const rayProg = easeOut((p - 0.1) / 0.22);
     const rs = meta.ray.start, re = meta.ray.end;
-    if (rayProg > 0.01) {
-      const curE = [rs[0] + (re[0] - rs[0]) * rayProg, rs[1] + (re[1] - rs[1]) * rayProg, rs[2] + (re[2] - rs[2]) * rayProg];
-      const ps = proj(rs), pe = proj(curE);
-      if (ps && pe) {
+    const ps = proj(rs), pEnd = proj(re);
+    if (ps && pEnd) {
+      if (rayProg > 0.01) {
         ctx.save();
         ctx.lineCap = "round";
-        ctx.beginPath(); ctx.moveTo(ps[0], ps[1]); ctx.lineTo(pe[0], pe[1]);
+        ctx.beginPath();
+        ctx.moveTo(ps[0], ps[1]);
+        ctx.lineTo(ps[0] + (pEnd[0] - ps[0]) * rayProg, ps[1] + (pEnd[1] - ps[1]) * rayProg);
         ink(PALETTE.ego, 2);
         ctx.restore();
-        if (rayProg > 0.6) {
-          mathTag((ps[0] + pe[0]) * 0.5, (ps[1] + pe[1]) * 0.5, mathImgs.e, PALETTE.ego, 22, -72, 6, clamp((rayProg - 0.6) / 0.3));
-        }
       }
+      place(pin.e, between(ps, pEnd), clamp((rayProg - 0.6) / 0.3));
     }
 
     const measProg = easeOut((p - 0.26) / 0.22);
-    const cands = meta.candidates || [];
+    const noteProg = clamp((measProg - 0.7) / 0.3);
+    const cands = meta.candidates.filter((c) => c.pos);
+    const spot = new Map(cands.map((c) => [c.id, proj(c.pos)]));
+    const p1 = spot.get(1), p3 = spot.get(3);
+    let arc = null;
+    if (pExo && pEgo && p1) {
+      const a0 = Math.atan2(pEgo[1] - pExo[1], pEgo[0] - pExo[0]);
+      let da = Math.atan2(p1[1] - pExo[1], p1[0] - pExo[0]) - a0;
+      if (da > Math.PI) da -= Math.PI * 2;
+      if (da < -Math.PI) da += Math.PI * 2;
+      arc = { a0, da, r: (ACTB.arc * fl) / D };
+      const am = a0 + da * 0.5;
+      place(pin.phi, [pExo[0] + arc.r * Math.cos(am), pExo[1] + arc.r * Math.sin(am)], noteProg);
+    }
+    if (pEgo && p3) place(pin.d, between(pEgo, p3), noteProg);
+
     if (measProg > 0.01 && pExo) {
       ctx.save();
       ctx.globalAlpha = measProg;
@@ -474,72 +561,54 @@ function createActBPointCloud(canvas) {
       ctx.strokeStyle = "rgba(61, 63, 69, 0.6)";
       ctx.lineWidth = 1.2;
       for (const c of cands) {
-        if (c.is_wearer || !c.pos) continue;
-        const pc = proj(c.pos);
-        if (pc) { ctx.beginPath(); ctx.moveTo(pExo[0], pExo[1]); ctx.lineTo(pc[0], pc[1]); ctx.stroke(); }
+        const pc = spot.get(c.id);
+        if (c.is_wearer || !pc) continue;
+        ctx.beginPath();
+        ctx.moveTo(pExo[0], pExo[1]);
+        ctx.lineTo(pc[0], pc[1]);
+        ctx.stroke();
       }
       ctx.setLineDash([]);
-      const c1 = cands.find((c) => c.id === 1 && c.pos);
-      if (c1 && pEgo) {
-        const pc1 = proj(c1.pos);
-        if (pc1) {
-          const a0 = Math.atan2(pEgo[1] - pExo[1], pEgo[0] - pExo[0]);
-          const a1 = Math.atan2(pc1[1] - pExo[1], pc1[0] - pExo[0]);
-          let da = a1 - a0;
-          if (da > Math.PI) da -= Math.PI * 2;
-          if (da < -Math.PI) da += Math.PI * 2;
-          const arcR = 74;
-          ctx.beginPath();
-          ctx.arc(pExo[0], pExo[1], arcR, a0, a0 + da * measProg, da < 0);
-          ink(PALETTE.violet, 1.8);
-          if (measProg > 0.7) {
-            const am = a0 + da * 0.5;
-            mathTag(pExo[0] + (arcR + 16) * Math.cos(am), pExo[1] + (arcR + 16) * Math.sin(am), mathImgs.phi, PALETTE.violet, 19, -16, -2);
-          }
-        }
+      if (arc) {
+        ctx.beginPath();
+        ctx.arc(pExo[0], pExo[1], arc.r, arc.a0, arc.a0 + arc.da * measProg, arc.da < 0);
+        ink(PALETTE.violet, 1.8);
       }
-      const c3 = cands.find((c) => c.id === 3 && c.pos);
-      if (c3 && pEgo) {
-        const pc3 = proj(c3.pos);
-        if (pc3) {
-          ctx.beginPath();
-          ctx.moveTo(pEgo[0], pEgo[1]);
-          ctx.lineTo(pEgo[0] + (pc3[0] - pEgo[0]) * measProg, pEgo[1] + (pc3[1] - pEgo[1]) * measProg);
-          ink(PALETTE.ink2, 1.8);
-          if (measProg > 0.7) {
-            mathTag((pEgo[0] + pc3[0]) * 0.5, (pEgo[1] + pc3[1]) * 0.5, mathImgs.d, PALETTE.ink2, 22, -10, -28);
-          }
-        }
+      if (pEgo && p3) {
+        ctx.beginPath();
+        ctx.moveTo(pEgo[0], pEgo[1]);
+        ctx.lineTo(pEgo[0] + (p3[0] - pEgo[0]) * measProg, pEgo[1] + (p3[1] - pEgo[1]) * measProg);
+        ink(PALETTE.ink2, 1.8);
       }
       ctx.restore();
     }
 
     const lockProg = easeOut((p - 0.44) / 0.16);
     for (const c of cands) {
-      if (!c.pos) continue;
-      const pc = proj(c.pos);
+      const pc = spot.get(c.id);
       if (!pc) continue;
       if (c.is_wearer) {
         if (lockProg > 0.01) {
           ctx.save();
           ctx.globalAlpha = lockProg;
-          ctx.beginPath(); ctx.arc(pc[0], pc[1], 12, 0, Math.PI * 2);
+          ctx.beginPath(); ctx.arc(pc[0], pc[1], 12 * k, 0, Math.PI * 2);
           ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 3.4; ctx.stroke();
           ctx.strokeStyle = PALETTE.wear; ctx.lineWidth = 1.5; ctx.stroke();
           ctx.restore();
         }
         dot(pc, PALETTE.wear, 4.2);
-        if (lockProg > 0.3) chip(pc[0], pc[1], `Wearer #${c.id}`, PALETTE.wearInk, 18, 0, true);
-      } else if (measProg > 0.1) {
-        ctx.save();
-        ctx.globalAlpha = measProg;
-        dot(pc, PALETTE.other, 3.6);
-        chip(pc[0], pc[1], `#${c.id}`, PALETTE.otherInk, 9, -8);
-        ctx.restore();
+        place(pin[`#${c.id}`], pc, clamp((lockProg - 0.3) / 0.4));
+      } else {
+        if (measProg > 0.1) {
+          ctx.save();
+          ctx.globalAlpha = measProg;
+          dot(pc, PALETTE.other, 3.6);
+          ctx.restore();
+        }
+        place(pin[`#${c.id}`], pc, measProg > 0.1 ? measProg : 0);
       }
     }
-    if (pExo) chip(pExo[0], pExo[1], "Exo", PALETTE.exoInk, 12, 12);
-    if (pEgo && p > 0.14) mathTag(pEgo[0], pEgo[1], mathImgs.c, PALETTE.ego, 22, -14, -32);
+    settlePins(pins, cssW, cssH);
     nextAt = now + (performance.now() - now) * 1.5;
   }
 
@@ -562,7 +631,7 @@ function initMethodExplorer() {
   const playIcon = $("thPlayIcon");
   if (!shell || !acts.length) return;
 
-  const actB = createActBPointCloud($("actBPointCanvas"));
+  const actB = createActBPointCloud($("actBPointCanvas"), $("actBLabels"));
   const actBPhase = $("actBPhaseLbl");
   const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 

@@ -17,10 +17,10 @@
   <link rel="preload" href="./assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/fonts/jbmono-latin.woff2" as="font" type="font/woff2" crossorigin>
   <script>
-    window.sceneBoot = { tag: "egohumans", files: ["json", "bin"].map((ext) => fetch(`./assets/scenes/egohumans.${ext}?v=20261226c`)) };
+    window.sceneBoot = { tag: "egohumans", files: ["json", "bin"].map((ext) => fetch(`./assets/scenes/egohumans.${ext}?v=20261227a`)) };
   </script>
-  <link rel="stylesheet" href="./style.css?v=20261226c">
-  <link rel="modulepreload" href="./cloudfx.js?v=20261226c">
+  <link rel="stylesheet" href="./style.css?v=20261227a">
+  <link rel="modulepreload" href="./cloudfx.js?v=20261227a">
   <link rel="modulepreload" href="./vendor/three/three.module.min.js">
 
 </head>
@@ -331,6 +331,7 @@
             <div class="actb">
               <div class="actb-cloud">
                 <canvas id="actBPointCanvas" aria-label="Rotating point cloud with the epipole ray and candidate scores"></canvas>
+                <div class="i3d-labels-layer" id="actBLabels"></div>
                 <span class="actb-phase" id="actBPhaseLbl">camera poses</span>
               </div>
               <div class="actb-side">
@@ -1012,6 +1013,6 @@
     </div>
   </div>
 
-  <script type="module" src="./main.js?v=20261226c"></script>
+  <script type="module" src="./main.js?v=20261227a"></script>
 </body>
 </html>

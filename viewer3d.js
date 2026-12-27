@@ -3,7 +3,7 @@ import { OrbitControls } from "./vendor/three/addons/controls/OrbitControls.js";
 import { LineSegments2 } from "./vendor/three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "./vendor/three/addons/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "./vendor/three/addons/lines/LineMaterial.js";
-import { PALETTE, LOOK, cloudColors, loadCloud, fitView, sway, settlePins } from "./cloudfx.js?v=20261226c";
+import { PALETTE, LOOK, cloudColors, loadCloud, fitView, sway, settlePins } from "./cloudfx.js?v=20261227a";
 
 const hex = (s) => parseInt(s.slice(1), 16);
 const COL_EXO = hex(PALETTE.exo);
